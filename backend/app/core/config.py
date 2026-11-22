@@ -57,12 +57,13 @@ class Settings(BaseSettings):
     # key is derived with SHA-256. The version embedded in every ciphertext
     # selects the key used for decryption, so keys can be rotated safely:
     # add the new key to the map, switch the active version, keep old keys.
-    encryption_keys: dict[str, str] = Field(
-        default_factory=lambda: {"v1": "dev-only-encryption-key-change-me"}
-    )
-    encryption_active_key_version: str = "v1"
+    # These are REQUIRED: no secret has a default in application code. Local
+    # development gets values from .env.example / .env; other environments
+    # must supply real values or the app refuses to start.
+    encryption_keys: dict[str, str] = Field(min_length=1)
+    encryption_active_key_version: str = Field(min_length=1)
     # Independent key for keyed-HMAC blind indexes (lookup without decryption).
-    blind_index_key: str = "dev-only-blind-index-key-change-me"
+    blind_index_key: str = Field(min_length=1)
 
     # Retry policy (Decision 3: max 3 attempts per stage).
     max_stage_attempts: int = Field(default=3, gt=0)
@@ -81,6 +82,9 @@ class Settings(BaseSettings):
             raise ValueError(msg)
         if self.encryption_active_key_version not in self.encryption_keys:
             msg = "ENCRYPTION_ACTIVE_KEY_VERSION is missing from ENCRYPTION_KEYS."
+            raise ValueError(msg)
+        if self.blind_index_key in self.encryption_keys.values():
+            msg = "BLIND_INDEX_KEY must be distinct from every PII encryption key."
             raise ValueError(msg)
         if self.environment in {"staging", "production"}:
             secrets = [*self.encryption_keys.values(), self.blind_index_key, self.jwt_secret_key]

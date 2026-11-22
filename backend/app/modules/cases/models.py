@@ -55,6 +55,11 @@ class VerificationCase(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
 
     __tablename__ = "verification_cases"
 
+    # Optimistic concurrency control: a competing writer with a stale version
+    # fails with StaleDataError instead of silently overwriting a transition.
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    __mapper_args__ = {"version_id_col": version}
+
     session_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("verification_sessions.id", ondelete="CASCADE"), nullable=False, unique=True
     )

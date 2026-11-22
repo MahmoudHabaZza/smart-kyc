@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
@@ -11,7 +13,47 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.enums import AIStatus, RetryStage, StageType
-from app.modules.cases.models import CaseStageAttempt, StageResult, VerificationCase
+from app.core.errors import TenantAccessDeniedError
+from app.db.repository import TenantRepository
+from app.db.tenancy import platform_scope, tenant_scope
+from app.modules.cases.models import CaseStageAttempt, CaseStatus, StageResult, VerificationCase
+from app.modules.cases.state_machine import assert_valid_case_transition
+
+
+@asynccontextmanager
+async def case_tenant_scope(
+    session: AsyncSession, bank_id: uuid.UUID, case_id: uuid.UUID
+) -> AsyncIterator[VerificationCase]:
+    """Bind a background job to the bank that owns ``case_id``.
+
+    Celery tasks pass both identifiers explicitly. The case is loaded under
+    ``platform_scope`` (its bank is not known yet), checked against the
+    caller-supplied bank id, and only then used to install the tenant context.
+    A mismatch fails closed with ``TenantAccessDeniedError``.
+    """
+    with platform_scope():
+        case = await session.get(VerificationCase, case_id)
+    if case is None or case.bank_id != bank_id:
+        raise TenantAccessDeniedError()
+    with tenant_scope(case.bank_id):
+        yield case
+
+
+async def transition_case_status(
+    session: AsyncSession, case_id: uuid.UUID, target: CaseStatus
+) -> VerificationCase:
+    """Lock a case row, validate the state change and persist it.
+
+    ``SELECT ... FOR UPDATE`` serialises competing transitions on PostgreSQL;
+    the ORM version column additionally detects stale writers on any backend.
+    """
+    case = await TenantRepository(session, VerificationCase).get(case_id, for_update=True)
+    if case is None:
+        raise TenantAccessDeniedError()
+    assert_valid_case_transition(case.status, target)
+    case.status = target
+    await session.flush()
+    return case
 
 
 async def _attempt_row(

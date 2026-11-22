@@ -1,0 +1,179 @@
+"""Hardening guarantees: task tenancy, concurrent transitions, token atomicity."""
+
+from __future__ import annotations
+
+import hashlib
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm.exc import StaleDataError
+
+from app.core.config import Settings
+from app.core.enums import Gender
+from app.core.errors import MissingTenantContextError, TenantAccessDeniedError
+from app.db.repository import TenantRepository
+from app.db.tenancy import current_bank_id, platform_scope, tenant_scope
+from app.modules.cases.models import CaseStatus, VerificationCase
+from app.modules.cases.service import case_tenant_scope
+from app.modules.cases.state_machine import transition_case
+from app.modules.sessions.models import SessionStatus, VerificationSession
+from app.modules.sessions.service import consume_session_token
+
+
+def _case(bank_id: uuid.UUID, national_id: str, session_id: uuid.UUID) -> VerificationCase:
+    return VerificationCase(
+        id=uuid.uuid4(),
+        bank_id=bank_id,
+        session_id=session_id,
+        full_name="Hardening Test",
+        date_of_birth="1995-05-01",
+        address="Cairo",
+        national_id=national_id,
+        national_id_blind_index=hashlib.sha256(national_id.encode()).hexdigest(),
+        gender=Gender.MALE,
+        status=CaseStatus.CREATED,
+    )
+
+
+def _session(bank_id: uuid.UUID, token_hash: str, *, expired: bool = False) -> VerificationSession:
+    return VerificationSession(
+        id=uuid.uuid4(),
+        bank_id=bank_id,
+        token_hash=token_hash,
+        status=SessionStatus.INITIATED,
+        expires_at=datetime.now(UTC)
+        + (timedelta(seconds=-1) if expired else timedelta(minutes=15)),
+    )
+
+
+@pytest.fixture
+async def case_in_bank_a(
+    session_factory: async_sessionmaker[AsyncSession], seeded: dict[str, Any]
+) -> dict[str, Any]:
+    """One case and its session, both owned by bank A."""
+    bank_id = seeded["bank_a"]
+    session_entity = _session(bank_id, hashlib.sha256(b"hardening-token").hexdigest())
+    case = _case(bank_id, "40000000000004", session_entity.id)
+    async with session_factory() as session:
+        with platform_scope():
+            session.add_all([session_entity, case])
+            await session.commit()
+    return {"bank_id": bank_id, "case_id": case.id, "session_id": session_entity.id}
+
+
+async def test_tenant_scoped_query_without_context_fails_closed(
+    session_factory: async_sessionmaker[AsyncSession], case_in_bank_a: dict[str, Any]
+) -> None:
+    """A missing context is a clear error, never a cross-bank query."""
+    async with session_factory() as session:
+        with pytest.raises(MissingTenantContextError, match="bank context"):
+            await session.execute(select(VerificationCase))
+
+
+async def test_case_tenant_scope_uses_the_cases_persisted_bank(
+    session_factory: async_sessionmaker[AsyncSession],
+    case_in_bank_a: dict[str, Any],
+    seeded: dict[str, Any],
+) -> None:
+    """Celery helpers install the bank from the case, not from a loose claim."""
+    async with session_factory() as session:
+        async with case_tenant_scope(
+            session, case_in_bank_a["bank_id"], case_in_bank_a["case_id"]
+        ) as case:
+            assert current_bank_id() == case_in_bank_a["bank_id"]
+            assert case.id == case_in_bank_a["case_id"]
+            # A tenant-scoped query now sees bank A's rows without an explicit filter.
+            visible = (await session.execute(select(VerificationCase))).scalars().all()
+            assert {row.id for row in visible} == {case.id}
+        assert current_bank_id() is None
+
+    async with session_factory() as session:
+        with pytest.raises(TenantAccessDeniedError):
+            async with case_tenant_scope(session, seeded["bank_b"], case_in_bank_a["case_id"]):
+                pass
+
+
+async def test_competing_case_transitions_cannot_overwrite_each_other(
+    session_factory: async_sessionmaker[AsyncSession], case_in_bank_a: dict[str, Any]
+) -> None:
+    """The version column rejects the second stale writer."""
+    async with session_factory() as first, session_factory() as second:
+        with tenant_scope(case_in_bank_a["bank_id"]):
+            first_case = await TenantRepository(first, VerificationCase).get(
+                case_in_bank_a["case_id"], for_update=True
+            )
+            second_case = await TenantRepository(second, VerificationCase).get(
+                case_in_bank_a["case_id"], for_update=True
+            )
+            assert first_case is not None and second_case is not None
+            assert first_case.version == second_case.version == 1
+
+            transition_case(first_case, CaseStatus.READY_FOR_ID_VERIFICATION)
+            await first.commit()
+
+            transition_case(second_case, CaseStatus.READY_FOR_ID_VERIFICATION)
+            with pytest.raises(StaleDataError):
+                await second.flush()
+            await second.rollback()
+
+
+async def test_session_token_consumption_is_atomic_and_single_use(
+    session_factory: async_sessionmaker[AsyncSession], case_in_bank_a: dict[str, Any]
+) -> None:
+    """The UPDATE predicate makes redemption a one-shot operation."""
+    token_hash = hashlib.sha256(b"consume-me").hexdigest()
+    async with session_factory() as session:
+        with platform_scope():
+            session.add(_session(case_in_bank_a["bank_id"], token_hash))
+            await session.commit()
+
+    async with session_factory() as session:
+        consumed = await consume_session_token(session, token_hash)
+        assert consumed is not None
+        assert consumed.used_at is not None
+        assert consumed.status is SessionStatus.CONSUMED
+        await session.commit()
+
+    async with session_factory() as session:
+        assert await consume_session_token(session, token_hash) is None
+
+
+async def test_expired_session_token_cannot_be_consumed(
+    session_factory: async_sessionmaker[AsyncSession], seeded: dict[str, Any]
+) -> None:
+    """Expiry is part of the same atomic UPDATE predicate."""
+    token_hash = hashlib.sha256(b"expired-token").hexdigest()
+    async with session_factory() as session:
+        with platform_scope():
+            session.add(_session(seeded["bank_a"], token_hash, expired=True))
+            await session.commit()
+
+    async with session_factory() as session:
+        assert await consume_session_token(session, token_hash) is None
+
+
+def test_crypto_keys_are_required_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No secret key has a default in application code."""
+    monkeypatch.delenv("ENCRYPTION_KEYS", raising=False)
+    monkeypatch.delenv("ENCRYPTION_ACTIVE_KEY_VERSION", raising=False)
+    monkeypatch.delenv("BLIND_INDEX_KEY", raising=False)
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+def test_blind_index_key_is_distinct_from_encryption_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The HMAC index key is a separate setting from the AES key ring."""
+    monkeypatch.setenv("ENCRYPTION_KEYS", '{"v1":"shared-secret"}')
+    monkeypatch.setenv("ENCRYPTION_ACTIVE_KEY_VERSION", "v1")
+    monkeypatch.setenv("BLIND_INDEX_KEY", "shared-secret")
+
+    with pytest.raises(ValidationError, match="BLIND_INDEX_KEY"):
+        Settings(_env_file=None)
