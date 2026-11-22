@@ -7,6 +7,7 @@ worker and Alembic, so all processes agree on the same configuration.
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
@@ -18,6 +19,7 @@ _PLACEHOLDER_PREFIXES = (
     "dev-only-encryption",
     "dev-only-blind",
     "dev-only-audit",
+    "dev-only-storage",
 )
 
 
@@ -75,6 +77,29 @@ class Settings(BaseSettings):
     # encryption keys and the audit HMAC key.
     blind_index_key: str = Field(min_length=1)
 
+    # Encrypted document storage. STORAGE_MASTER_KEYS is dedicated to wrapping
+    # random per-file data keys; it is deliberately separate from the PII AES
+    # keys, the national-ID HMAC key and the audit HMAC key. No default exists.
+    storage_root: Path = Path("storage_data")
+    storage_master_keys: dict[str, str] = Field(min_length=1)
+    storage_active_key_version: str = Field(min_length=1)
+
+    # Encrypted ID-document upload and validation (Step 5).
+    document_max_upload_bytes: int = Field(default=8 * 1024 * 1024, gt=0)
+    document_min_width: int = Field(default=300, gt=0)
+    document_min_height: int = Field(default=300, gt=0)
+    document_max_width: int = Field(default=8000, gt=0)
+    document_max_height: int = Field(default=8000, gt=0)
+    document_max_pixels: int = Field(default=40_000_000, gt=0)
+    document_max_aspect_ratio: float = Field(default=4.0, gt=1.0)
+    document_allowed_formats: list[str] = Field(
+        default_factory=lambda: ["JPEG", "PNG", "WEBP"], min_length=1
+    )
+    document_retention_days: int = Field(default=90, gt=0)
+    document_orphan_cleanup_seconds: int = Field(default=3600, gt=0)
+    id_upload_max_requests: int = Field(default=20, gt=0)
+    id_upload_window_seconds: int = Field(default=300, gt=0)
+
     # Retry policy (Decision 3: max 3 attempts per stage).
     max_stage_attempts: int = Field(default=3, gt=0)
 
@@ -119,6 +144,21 @@ class Settings(BaseSettings):
         if self.encryption_active_key_version not in self.encryption_keys:
             msg = "ENCRYPTION_ACTIVE_KEY_VERSION is missing from ENCRYPTION_KEYS."
             raise ValueError(msg)
+        if not self.storage_master_keys:
+            msg = "STORAGE_MASTER_KEYS must contain at least one key version."
+            raise ValueError(msg)
+        if self.storage_active_key_version not in self.storage_master_keys:
+            msg = "STORAGE_ACTIVE_KEY_VERSION is missing from STORAGE_MASTER_KEYS."
+            raise ValueError(msg)
+        other_secrets = {
+            *self.encryption_keys.values(),
+            self.blind_index_key,
+            self.audit_hmac_key,
+            self.jwt_secret_key,
+        }
+        if any(key in other_secrets for key in self.storage_master_keys.values()):
+            msg = "STORAGE_MASTER_KEYS must be distinct from all PII, HMAC and JWT secrets."
+            raise ValueError(msg)
         if self.blind_index_key in self.encryption_keys.values():
             msg = "BLIND_INDEX_KEY must be distinct from every PII encryption key."
             raise ValueError(msg)
@@ -128,6 +168,7 @@ class Settings(BaseSettings):
         if self.environment in {"staging", "production"}:
             secrets = [
                 *self.encryption_keys.values(),
+                *self.storage_master_keys.values(),
                 self.blind_index_key,
                 self.audit_hmac_key,
                 self.jwt_secret_key,
@@ -138,6 +179,12 @@ class Settings(BaseSettings):
             if "*" in self.cors_allowed_origins:
                 msg = "Wildcard CORS origins are forbidden outside development."
                 raise ValueError(msg)
+        if self.document_min_width > self.document_max_width:
+            msg = "DOCUMENT_MIN_WIDTH cannot exceed DOCUMENT_MAX_WIDTH."
+            raise ValueError(msg)
+        if self.document_min_height > self.document_max_height:
+            msg = "DOCUMENT_MIN_HEIGHT cannot exceed DOCUMENT_MAX_HEIGHT."
+            raise ValueError(msg)
         if any(
             not origin.startswith(("http://", "https://")) and origin != "*"
             for origin in self.cors_allowed_origins

@@ -65,11 +65,20 @@ class AIStatus(StrEnum):
 
 
 class DocumentKind(StrEnum):
-    """Metadata kinds for encrypted documents (bytes arrive in Step 5)."""
+    """Metadata kinds for encrypted documents."""
 
-    ID_IMAGE = "id_image"
+    ID_FRONT = "id_front"
+    ID_IMAGE = "id_image"  # legacy rows from the Step 2 schema
     SELFIE = "selfie"
     EXTRACTED_PORTRAIT = "extracted_portrait"
+
+
+class DocumentStatus(StrEnum):
+    """Lifecycle of one stored document version."""
+
+    ACTIVE = "active"
+    SUPERSEDED = "superseded"
+    DELETED = "deleted"
 
 
 class DecisionOutcome(StrEnum):
@@ -120,3 +129,11 @@ class AuditAction(StrEnum):
     API_KEY_CREATED = "api_key_created"
     API_KEY_REVOKED = "api_key_revoked"
     API_KEY_USED_FAILED = "api_key_used_failed"
+
+    # Step 5: encrypted ID-document upload, access and maintenance.
+    ID_DOCUMENT_UPLOADED = "id_document_uploaded"
+    ID_DOCUMENT_REJECTED_INVALID = "id_document_rejected_invalid"
+    ID_DOCUMENT_SUPERSEDED = "id_document_superseded"
+    DOCUMENT_ACCESSED = "document_accessed"
+    DOCUMENT_ORPHAN_DELETED = "document_orphan_deleted"
+    RETRY_LIMIT_EXCEEDED = "retry_limit_exceeded"

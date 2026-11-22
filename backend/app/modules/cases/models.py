@@ -14,6 +14,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     UniqueConstraint,
@@ -26,6 +27,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.enums import (
     AIStatus,
     DocumentKind,
+    DocumentStatus,
     Gender,
     RetryStage,
     StageType,
@@ -41,6 +43,7 @@ class CaseStatus(StrEnum):
 
     CREATED = "created"
     READY_FOR_ID_VERIFICATION = "ready_for_id_verification"
+    ID_VERIFICATION_IN_PROGRESS = "id_verification_in_progress"
     RESUBMISSION_REQUIRED = "resubmission_required"
     ID_VERIFICATION_PASSED = "id_verification_passed"
     BIOMETRIC_VERIFICATION_PASSED = "biometric_verification_passed"
@@ -126,9 +129,14 @@ class StageResult(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
 
 
 class Document(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
-    """Metadata for an encrypted document; file bytes are handled in Step 5."""
+    """One encrypted document version; original filenames are never stored."""
 
     __tablename__ = "documents"
+    __table_args__ = (
+        Index("ix_documents_bank_checksum", "bank_id", "checksum_sha256"),
+        CheckConstraint("version > 0", name="ck_document_version_positive"),
+        CheckConstraint("attempt_number > 0", name="ck_document_attempt_positive"),
+    )
 
     case_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("verification_cases.id", ondelete="CASCADE"), nullable=False, index=True
@@ -136,8 +144,26 @@ class Document(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
     kind: Mapped[DocumentKind] = mapped_column(
         SAEnum(DocumentKind, values_callable=enum_db_values, name="document_kind"), nullable=False
     )
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    attempt_number: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
     storage_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    key_version: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="v1", server_default="v1"
+    )
+    # Always the normalised JPEG content type, never the client's declared type.
     content_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    width: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    height: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
-    checksum_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    checksum_sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     is_encrypted: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    status: Mapped[DocumentStatus] = mapped_column(
+        SAEnum(DocumentStatus, values_callable=enum_db_values, name="document_status"),
+        default=DocumentStatus.ACTIVE,
+        server_default="active",
+        nullable=False,
+        index=True,
+    )
+    delete_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

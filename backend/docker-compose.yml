@@ -57,6 +57,21 @@ services:
       ENCRYPTION_ACTIVE_KEY_VERSION: ${ENCRYPTION_ACTIVE_KEY_VERSION:?Set ENCRYPTION_ACTIVE_KEY_VERSION in .env}
       BLIND_INDEX_KEY: ${BLIND_INDEX_KEY:?Set BLIND_INDEX_KEY in .env}
       AUDIT_HMAC_KEY: ${AUDIT_HMAC_KEY:?Set AUDIT_HMAC_KEY in .env}
+      STORAGE_MASTER_KEYS: ${STORAGE_MASTER_KEYS:?Set STORAGE_MASTER_KEYS in .env}
+      STORAGE_ACTIVE_KEY_VERSION: ${STORAGE_ACTIVE_KEY_VERSION:?Set STORAGE_ACTIVE_KEY_VERSION in .env}
+      STORAGE_ROOT: /var/lib/kyc-documents
+      DOCUMENT_MAX_UPLOAD_BYTES: ${DOCUMENT_MAX_UPLOAD_BYTES:-8388608}
+      DOCUMENT_MIN_WIDTH: ${DOCUMENT_MIN_WIDTH:-300}
+      DOCUMENT_MIN_HEIGHT: ${DOCUMENT_MIN_HEIGHT:-300}
+      DOCUMENT_MAX_WIDTH: ${DOCUMENT_MAX_WIDTH:-8000}
+      DOCUMENT_MAX_HEIGHT: ${DOCUMENT_MAX_HEIGHT:-8000}
+      DOCUMENT_MAX_PIXELS: ${DOCUMENT_MAX_PIXELS:-40000000}
+      DOCUMENT_MAX_ASPECT_RATIO: ${DOCUMENT_MAX_ASPECT_RATIO:-4.0}
+      DOCUMENT_ALLOWED_FORMATS: '${DOCUMENT_ALLOWED_FORMATS:-["JPEG","PNG","WEBP"]}'
+      DOCUMENT_RETENTION_DAYS: ${DOCUMENT_RETENTION_DAYS:-90}
+      DOCUMENT_ORPHAN_CLEANUP_SECONDS: ${DOCUMENT_ORPHAN_CLEANUP_SECONDS:-3600}
+      ID_UPLOAD_MAX_REQUESTS: ${ID_UPLOAD_MAX_REQUESTS:-20}
+      ID_UPLOAD_WINDOW_SECONDS: ${ID_UPLOAD_WINDOW_SECONDS:-300}
       LOGIN_MAX_FAILURES: ${LOGIN_MAX_FAILURES:-5}
       LOGIN_FAILURE_WINDOW_SECONDS: ${LOGIN_FAILURE_WINDOW_SECONDS:-300}
       LOGIN_LOCKOUT_SECONDS: ${LOGIN_LOCKOUT_SECONDS:-900}
@@ -77,6 +92,8 @@ services:
       CORS_ALLOWED_ORIGINS: '${CORS_ALLOWED_ORIGINS:-["http://localhost:3000"]}'
     ports:
       - "${API_PORT:-8000}:8000"
+    volumes:
+      - document_storage:/var/lib/kyc-documents
     depends_on:
       postgres:
         condition: service_healthy
@@ -93,6 +110,8 @@ services:
       - path: .env
         required: false
     environment: *app_environment
+    volumes:
+      - document_storage:/var/lib/kyc-documents
     depends_on:
       postgres:
         condition: service_healthy
@@ -119,3 +138,4 @@ services:
 volumes:
   postgres_data:
   redis_data:
+  document_storage:

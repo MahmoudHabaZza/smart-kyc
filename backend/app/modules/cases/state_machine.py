@@ -9,13 +9,28 @@ ALLOWED_CASE_TRANSITIONS: dict[CaseStatus, frozenset[CaseStatus]] = {
     CaseStatus.CREATED: frozenset({CaseStatus.READY_FOR_ID_VERIFICATION, CaseStatus.REJECTED}),
     CaseStatus.READY_FOR_ID_VERIFICATION: frozenset(
         {
+            CaseStatus.ID_VERIFICATION_IN_PROGRESS,
             CaseStatus.ID_VERIFICATION_PASSED,
             CaseStatus.RESUBMISSION_REQUIRED,
             CaseStatus.REJECTED,
         }
     ),
+    CaseStatus.ID_VERIFICATION_IN_PROGRESS: frozenset(
+        {
+            CaseStatus.ID_VERIFICATION_PASSED,
+            CaseStatus.RESUBMISSION_REQUIRED,
+            CaseStatus.REJECTED,
+        }
+    ),
+    # An invalid upload can occur while already in resubmission; staying there
+    # keeps the client on the same ID stage without a spurious state change.
     CaseStatus.RESUBMISSION_REQUIRED: frozenset(
-        {CaseStatus.READY_FOR_ID_VERIFICATION, CaseStatus.REJECTED}
+        {
+            CaseStatus.READY_FOR_ID_VERIFICATION,
+            CaseStatus.ID_VERIFICATION_IN_PROGRESS,
+            CaseStatus.RESUBMISSION_REQUIRED,
+            CaseStatus.REJECTED,
+        }
     ),
     CaseStatus.ID_VERIFICATION_PASSED: frozenset(
         {

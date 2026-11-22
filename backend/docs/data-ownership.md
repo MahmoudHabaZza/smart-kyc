@@ -22,12 +22,22 @@ loaded under platform scope only to verify ownership
 (`app/modules/cases/service.py::case_tenant_scope`), then the tenant context is
 installed from the persisted `case.bank_id` before any business query runs.
 
-The only deliberate platform-scope read in Step 4 is resolving a launch token
-(bank not known until the row is found). The national-ID abuse limit is counted
-in the active tenant scope: it matches the keyed blind index but only cases
-owned by the current bank, and there is no cross-bank counter. A pre-case
+Deliberate platform-scope reads are limited to resolving a launch token (the
+bank is not known until the row is found), loading a document to verify its
+owner in `DocumentService.read_content`, and listing all `documents.storage_key`
+values during orphan cleanup (an orphan has no row from which to obtain a
+tenant). After those ownership checks, work continues in the row's tenant scope.
+The national-ID abuse limit and the ID-document duplicate-hash check are counted
+in the active tenant scope: they only match cases owned by the current bank,
+and no cross-bank counter or cross-bank duplicate match exists. A pre-case
 rejection is a `decisions` row with `session_id` set and `case_id = NULL`, still
-owned by the session's bank.
+owned by the session's bank; a post-case retry-limit rejection has `case_id`
+set. Both decisions are unsigned until later steps.
+
+Encrypted document bytes are outside the database under opaque
+`{bank_id}/{case_id}/{uuid}` keys. The storage master key ring is application
+configuration, not a tenant table; each file has a random data key wrapped by
+that ring, and old key versions remain readable after rotation.
 
 ## Platform-managed tables
 

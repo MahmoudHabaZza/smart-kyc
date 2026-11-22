@@ -10,9 +10,12 @@ from __future__ import annotations
 import asyncio
 import uuid
 
+from app.core.config import get_settings
 from app.db.session import SessionFactory
 from app.modules.cases.service import case_tenant_scope
 from app.modules.sessions.service import expire_stale_sessions
+from app.storage.cleanup import delete_orphaned_files
+from app.storage.deps import get_document_store
 from app.workers.celery import celery_app
 
 
@@ -58,3 +61,23 @@ async def _expire_sessions() -> int:
 def expire_stale_sessions_task() -> int:
     """Periodic beat task backing lazy, per-request session expiry."""
     return asyncio.run(_expire_sessions())
+
+
+async def _cleanup_orphan_documents() -> int:
+    """Remove encrypted files that never acquired a metadata row."""
+    settings = get_settings()
+    store = get_document_store()
+    async with SessionFactory() as session:
+        deleted = await delete_orphaned_files(
+            session,
+            store.backend,
+            older_than_seconds=settings.document_orphan_cleanup_seconds,
+        )
+        await session.commit()
+        return len(deleted)
+
+
+@celery_app.task(name="app.workers.tasks.cleanup_orphan_documents")
+def cleanup_orphan_documents_task() -> int:
+    """Periodic beat task for orphaned encrypted files."""
+    return asyncio.run(_cleanup_orphan_documents())

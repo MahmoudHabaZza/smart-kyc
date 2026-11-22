@@ -25,11 +25,12 @@ Enums are `StrEnum`; SQLAlchemy persists their `.value` via
 | — (internal) | `SessionStatus.LINKED_TO_CASE` | `linked_to_case` | Verification case created |
 | — (internal) | `SessionStatus.COMPLETED` | `completed` | Terminal: flow finished |
 | "Cancelled - Consent Declined" | `SessionStatus.CANCELLED_CONSENT_DECLINED` | `cancelled_consent_declined` | Terminal: client declined consent |
-| "Rejected" | `SessionStatus.REJECTED` | `rejected` | Terminal: pre-case rejection (e.g. national-ID attempt limit); an unsigned `Decision` is stored with `session_id` and `case_id = NULL` |
+| "Rejected" | `SessionStatus.REJECTED` | `rejected` | Terminal: pre-case rejection (e.g. national-ID attempt limit, unsigned `Decision` with `case_id = NULL`) or post-case retry-limit rejection (unsigned `Decision` with `case_id` set); reachable from `linked_to_case` |
 | — (internal) | `SessionStatus.EXPIRED` | `expired` | Terminal: time limit reached |
 
 `GET /client/session` also exposes a `current_step` derived from the session
-status. The exact status → frontend step mapping is in `docs/flow-mapping.md`.
+status, with a case-status override for ID verification in progress. The exact
+status → frontend step mapping is in `docs/flow-mapping.md`.
 
 ## Case statuses
 
@@ -37,6 +38,7 @@ status. The exact status → frontend step mapping is in `docs/flow-mapping.md`.
 | --- | --- | --- | --- |
 | — (internal) | `CaseStatus.CREATED` | `created` | Case row created with encrypted PII |
 | "Ready for ID Verification" | `CaseStatus.READY_FOR_ID_VERIFICATION` | `ready_for_id_verification` | ID upload is possible |
+| "ID Verification In Progress" | `CaseStatus.ID_VERIFICATION_IN_PROGRESS` | `id_verification_in_progress` | Set atomically after a valid upload by the Step 6 hook; no further upload until a resubmission is requested |
 | "Resubmission Required" | `CaseStatus.RESUBMISSION_REQUIRED` | `resubmission_required` | Recoverable failure; retry allowed unless exhausted |
 | "ID Verification Passed" | `CaseStatus.ID_VERIFICATION_PASSED` | `id_verification_passed` | ID stage clean pass |
 | "Biometric Verification Passed" | `CaseStatus.BIOMETRIC_VERIFICATION_PASSED` | `biometric_verification_passed` | Selfie stage clean pass |

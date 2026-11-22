@@ -2,8 +2,7 @@
 
 AI-powered remote identity verification for banks (Egyptian national ID).
 This repository is developed **one step per commit**; the current state is
-**Step 4: bank API keys, sessions, consent, personal information and case
-creation** (the national ID structure validator was added in its own commit).
+**Step 5: encrypted document storage, ID-front upload and image validation**.
 
 ## What exists today
 
@@ -16,7 +15,7 @@ creation** (the national ID structure validator was added in its own commit).
 - Central multi-tenancy guards: tenant-scoped queries fail closed without a
   bank context; platform tables are explicitly marked `PlatformManaged`.
 - Celery app with smoke-test tasks, a tenant-safe `process_case` template and
-  the periodic `expire_stale_sessions` task.
+  the periodic `expire_stale_sessions` and `cleanup_orphan_documents` tasks.
 - JWT login with Argon2 password hashing, Redis-backed per-IP/per-email
   lockout, `get_current_user`, `require_roles(...)` and `GET /auth/me`.
 - Append-only `audit_logs` with a monotonic sequence, dedicated-key HMAC hash
@@ -29,6 +28,12 @@ creation** (the national ID structure validator was added in its own commit).
 - National ID structure validation without an invented check digit (14 digits,
   century, real non-future date, governorate including 88, gender parity and
   DOB/gender cross-checks).
+- Backend-agnostic encrypted file storage (`put/get/delete/exists`) with AES-256-GCM
+  envelopes, a dedicated versioned storage master key and a swappable local/S3
+  boundary. No static or public file-serving route exists.
+- Client `POST /client/id-document`: magic-byte and Pillow validation, EXIF/GPS
+  stripping, re-encoded metadata-free JPEG, per-bank duplicate hashing and
+  atomic encrypted-file/DB-row persistence.
 - Docker Compose stack: `api`, `worker`, `beat`, `postgres`, `redis`.
 - pytest, ruff, mypy and pre-commit configuration.
 
@@ -49,11 +54,12 @@ backend/
       auth/               users, JWT login, RBAC, bootstrap CLI
       banks/               bank provisioning, API keys, bank-app auth
       sessions/            launch tokens, state machine, expiry
-      client/              session, consent and personal-info endpoints
+      client/              session, consent, personal-info and ID-upload endpoints
+      documents/           internal tenant/role-controlled document access
       cases/ review/ ...   remaining domain modules
     ai/                   provider interfaces + mocks (Step 6)
     workers/              Celery app, tasks and beat schedule
-    storage/              encrypted storage abstraction (Step 5)
+    storage/              encrypted storage, envelope encryption and cleanup
   alembic/                migration environment and versions
   docs/                   status-mapping.md, flow-mapping.md, data-ownership.md
   tests/
@@ -84,12 +90,16 @@ missing. Never commit `.env`.
 
 ### Security keys and startup
 
-`ENCRYPTION_KEYS`, `ENCRYPTION_ACTIVE_KEY_VERSION`, `BLIND_INDEX_KEY` and
-`AUDIT_HMAC_KEY` have no defaults in application code. `app.main` resolves
-`Settings` at import time, so a missing key fails startup in every environment;
-staging and production also reject placeholder values and wildcard CORS
-origins. `BLIND_INDEX_KEY` is deliberately the single dedicated HMAC key for
-national-ID blind indexes (which the abuse counter uses) — there is no separate
+`ENCRYPTION_KEYS`, `ENCRYPTION_ACTIVE_KEY_VERSION`, `STORAGE_MASTER_KEYS`,
+`STORAGE_ACTIVE_KEY_VERSION`, `BLIND_INDEX_KEY` and `AUDIT_HMAC_KEY` have no
+defaults in application code. `app.main` resolves `Settings` at import time, so
+a missing key fails startup in every environment; staging and production also
+reject placeholder values and wildcard CORS origins. `STORAGE_MASTER_KEYS` is
+dedicated to wrapping random per-file data keys and must differ from the PII,
+HMAC and JWT secrets. Rotate it by adding a new version and switching
+`STORAGE_ACTIVE_KEY_VERSION`; files written with an old version stay readable.
+`BLIND_INDEX_KEY` is deliberately the single dedicated HMAC key for national-ID
+blind indexes (which the abuse counter uses) — there is no separate
 `NATIONAL_ID_HMAC_KEY` setting — and it must differ from the AES encryption keys
 and the audit HMAC key. Tests use synthetic values under `ENVIRONMENT=testing`.
 
@@ -163,7 +173,7 @@ Platform-user JWTs (`typ=platform`, `aud=ekyc-platform`) cannot be used on
 client endpoints; client JWTs (`typ=client`, `aud=ekyc-client`) cannot be used on
 platform endpoints.
 
-## Bank integration and client flow (Step 4)
+## Bank integration and client flow (Steps 4–5)
 
 Provision a bank (including its exact redirect allow-list) and an API key with
 the operator CLI; raw keys are printed once and only SHA-256 hashes are stored:
@@ -187,7 +197,12 @@ Endpoints (full contract, curl flow and error codes in
 - `GET /client/session`, `GET /client/consent-notice`, `POST /client/consent`,
   `POST /client/personal-info` — client JWT flow; consent decisions are final
   and idempotent, personal information is encrypted and the case is created in
-  one transaction.
+  one transaction. `GET /client/session` also returns the current step,
+  `file_upload` attempts remaining, whether an ID document is present, its
+  version and the latest stable error codes.
+- `POST /client/id-document` — client JWT and one multipart `file` field;
+  validates and encrypts the ID front, stores only opaque metadata and moves
+  the case to `id_verification_in_progress`.
 
 Sessions expire lazily on client requests and via the `beat` service running
 `app.workers.tasks.expire_stale_sessions`. Rate limits are Redis-backed per API
@@ -196,8 +211,42 @@ ID (`29**********79`); audit metadata never contains PII.
 
 The national ID validator (`app/core/national_id.py`) checks only officially
 published structure — no check digit is invented. See `docs/flow-mapping.md`
-for the full rule list and `docs/status-mapping.md` for the new `rejected`
-session status used by pre-case rejections.
+for the full rule list and `docs/status-mapping.md` for the `rejected` session
+status used by pre-case and retry-limit rejections.
+
+## ID document upload (Step 5)
+
+Uploads are accepted only while the case is `ready_for_id_verification` or
+`resubmission_required`; any other status returns `SESSION_NOT_READY`. The
+single multipart field is named `file`. The server ignores the client filename
+and declared content type, enforces the 8 MB default cap while streaming,
+detects JPEG/PNG/WebP from magic bytes, decodes with a pixel ceiling, rejects
+corrupt/truncated/animated/extreme-ratio images and applies EXIF orientation.
+It then re-encodes a metadata-free JPEG and stores its SHA-256 plus non-PII
+indicators. The original bytes, filename and EXIF/GPS metadata are never stored.
+
+```bash
+curl -s -X POST http://localhost:8000/client/id-document \
+  -H "Authorization: Bearer <client-jwt>" \
+  -F 'file=@/path/to/id-front.png;type=image/png'
+```
+
+Invalid files return `INVALID_FILE` with
+`details.reason_code` (for example `FILE_UNSUPPORTED_FORMAT`) and
+`details.attempts_remaining`. Invalid uploads consume only the `file_upload`
+retry counter; the third failure rejects the case and session, stores an
+unsigned `Decision` with `RETRY_LIMIT_EXCEEDED` and audits it. A repeated image
+is reported via `duplicate_document_hash` only when another case of the **same
+bank** has the same normalised hash; other banks' cases never match.
+
+Files are encrypted with a fresh data key wrapped by the versioned
+`STORAGE_MASTER_KEYS` key ring and written under `{bank_id}/{case_id}/{uuid}`.
+The DB row is written only after the encrypted file succeeds; any later failure
+deletes the file. An internal `DocumentService.read_content(document_id, actor)`
+allows only same-bank reviewers and audits `document_accessed`; there is no
+reviewer HTTP endpoint yet. `enqueue_id_verification(case_id)` is currently a
+logging hook that sets `id_verification_in_progress` in the same transaction;
+Step 6 replaces its body with a Celery pipeline dispatch.
 
 ## Audit log
 
@@ -229,20 +278,23 @@ Implemented actions: `auth.login.success`, `auth.login.failure`,
 `consent_accepted`, `consent_declined`, `personal_info_rejected_validation`,
 `personal_info_accepted`, `case_created`, `session_expired`,
 `national_id_attempt_limit_exceeded`, `api_key_created`, `api_key_revoked`,
-`api_key_used_failed`.
+`api_key_used_failed`, `id_document_uploaded`, `id_document_rejected_invalid`,
+`id_document_superseded`, `document_accessed`, `document_orphan_deleted` and
+`retry_limit_exceeded`.
 
 Actions planned for later steps (documented now so we do not invent ad-hoc
-strings): `document.uploaded`, `document.replaced`, `ai.stage.started`,
-`ai.stage.completed`, `ai.stage.failed`, `decision.issued`,
-`manual_review.opened`, `manual_review.submitted`, `callback.sent`,
-`callback.failed`.
+strings): `ai.stage.started`, `ai.stage.completed`, `ai.stage.failed`,
+`decision.issued`, `manual_review.opened`, `manual_review.submitted`,
+`callback.sent`, `callback.failed`.
 
 ## Data ownership
 
 See `docs/data-ownership.md`. Tenant-owned tables carry a mandatory `bank_id`;
-banks, users, API keys and the audit tables are platform-managed. The future
-mock government registry and blacklist datasets will also be
-platform-managed reference data.
+banks, users, API keys and the audit tables are platform-managed. `documents`
+metadata is tenant-scoped, while encrypted bytes live under opaque
+`{bank_id}/{case_id}/{uuid}` storage keys outside the database. The future mock
+government registry and blacklist datasets will also be platform-managed
+reference data.
 
 ## API errors
 
@@ -260,9 +312,9 @@ Codes are defined once in `app/core/errors.py` (`ErrorCode` and
 1. Step 1 — scaffolding, health check, tooling.
 2. Step 2 — DB models, migrations, multi-tenancy base and status mapping.
 3. Auth, RBAC and hash-chained audit log.
-4. **Step 4 (current)** — bank API keys, sessions, consent, personal info,
-   case creation and the national ID structure validator.
-5. Encrypted storage, ID upload and file validation.
+4. Step 4 — bank API keys, sessions, consent, personal info, case creation and
+   the national ID structure validator.
+5. **Step 5 (current)** — encrypted storage, ID upload and file validation.
 6. AI interfaces, mock providers and Celery pipeline.
 7. ID verification stage with retry counters.
 8. Biometric stage (single selfie).

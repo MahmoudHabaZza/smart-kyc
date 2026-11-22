@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
 from typing import Any
 
 os.environ.setdefault("ENVIRONMENT", "testing")
@@ -22,6 +23,11 @@ os.environ.setdefault(
 os.environ.setdefault("ENCRYPTION_ACTIVE_KEY_VERSION", "v1")
 os.environ.setdefault("BLIND_INDEX_KEY", "test-blind-index-key")
 os.environ.setdefault("AUDIT_HMAC_KEY", "test-audit-hmac-key")
+os.environ.setdefault(
+    "STORAGE_MASTER_KEYS",
+    json.dumps({"v1": "test-storage-master-key-v1", "v2": "test-storage-master-key-v2"}),
+)
+os.environ.setdefault("STORAGE_ACTIVE_KEY_VERSION", "v1")
 
 import pytest
 from fastapi.testclient import TestClient
@@ -45,6 +51,9 @@ from app.modules.audit.schema import SQLITE_AUDIT_TRIGGERS
 from app.modules.auth.models import User
 from app.modules.auth.security import hash_password
 from app.modules.banks.service import create_api_key, create_bank
+from app.storage.deps import get_document_store
+from app.storage.local import LocalFileSystemStorage
+from app.storage.service import EncryptedFileStore
 
 TEST_PASSWORD = "Testing123!"
 _TEST_PASSWORD_HASH = hash_password(TEST_PASSWORD)
@@ -128,10 +137,17 @@ def client(
 
 
 @pytest.fixture
+def document_store(tmp_path: Path) -> EncryptedFileStore:
+    """Per-test encrypted store rooted in a temporary directory."""
+    return EncryptedFileStore(LocalFileSystemStorage(tmp_path / "documents"))
+
+
+@pytest.fixture
 def api_client(
     client: TestClient,
     session_factory: async_sessionmaker[AsyncSession],
     fake_redis: FakeRedis,
+    document_store: EncryptedFileStore,
 ) -> Iterator[TestClient]:
     """API client wired to the test database and the in-memory Redis double."""
 
@@ -141,11 +157,13 @@ def api_client(
 
     app.dependency_overrides[get_db_session] = override_db_session
     app.dependency_overrides[get_redis] = lambda: fake_redis
+    app.dependency_overrides[get_document_store] = lambda: document_store
     try:
         yield client
     finally:
         app.dependency_overrides.pop(get_db_session, None)
         app.dependency_overrides.pop(get_redis, None)
+        app.dependency_overrides.pop(get_document_store, None)
 
 
 @pytest.fixture

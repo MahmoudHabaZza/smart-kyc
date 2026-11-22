@@ -1,4 +1,4 @@
-# Flow mapping (Step 4: bank app → client → case)
+# Flow mapping (Step 5: bank app → client → case → ID upload)
 
 This document is the contract between the frontend, the bank's own app and the
 backend. Status names and DB values are also listed in `docs/status-mapping.md`.
@@ -21,31 +21,38 @@ stored only as SHA-256 hashes; the raw key is printed once by the CLI.
 | --- | --- | --- | --- |
 | `POST` | `/bank/sessions` | Bank API key | Create a session, or reissue a launch token for an open `client_reference` |
 | `POST` | `/client/session/redeem` | None (public, IP-limited) | Atomically consume a single-use launch token and issue a client JWT |
-| `GET` | `/client/session` | Client JWT | Poll session/case status, current step and retry counters |
+| `GET` | `/client/session` | Client JWT | Poll session/case status, current step, retry counters, ID-document progress and stable error codes |
 | `GET` | `/client/consent-notice?lang=ar` (or `en`) | None | Return the current versioned notice and its content hash |
 | `POST` | `/client/consent` | Client JWT | Record `accepted`/`declined` against a notice version |
 | `POST` | `/client/personal-info` | Client JWT | Validate, encrypt and persist PII; create the case in one transaction |
+| `POST` | `/client/id-document` | Client JWT | Upload one ID-front image as multipart field `file` |
 
-All errors use `{"error": {"code", "message", "details"}}`. Validation details
-contain `{"errors": [{"field": ..., "code": ...}]}` with the field codes from
-`FieldErrorCode` in `app/core/errors.py`.
+All errors use `{"error": {"code", "message", "details"}}`. Personal-information
+validation details contain `{"errors": [{"field": ..., "code": ...}]}` with the
+field codes from `FieldErrorCode` in `app/core/errors.py`; `INVALID_FILE`
+details contain `reason_code` and `attempts_remaining`.
 
 ## Frontend step mapping
 
-`GET /client/session` returns `current_step` computed from `SessionStatus`:
+`GET /client/session` returns `current_step` computed from `SessionStatus`,
+with one case-status override after an upload:
 
-| Session status | `current_step` |
-| --- | --- |
-| `initiated`, `consumed`, `consent_pending` | `consent` |
-| `consented` | `personal_info` |
-| `personal_info_submitted`, `linked_to_case` | `id_verification` |
-| `completed` | `completed` |
-| `cancelled_consent_declined` | `cancelled` |
-| `rejected` | `rejected` |
-| `expired` | `expired` |
+| Session status | Case status | `current_step` |
+| --- | --- | --- |
+| `initiated`, `consumed`, `consent_pending` | — | `consent` |
+| `consented` | — | `personal_info` |
+| `personal_info_submitted`, `linked_to_case` | any except `id_verification_in_progress` | `id_verification` |
+| `linked_to_case` | `id_verification_in_progress` | `id_verification_in_progress` |
+| `completed` | — | `completed` |
+| `cancelled_consent_declined` | — | `cancelled` |
+| `rejected` | — | `rejected` |
+| `expired` | — | `expired` |
 
 `case_status` is `null` until the personal information is accepted; afterwards
-the case starts at `ready_for_id_verification` (Step 5 continues from there).
+the case starts at `ready_for_id_verification`. A valid upload moves it to
+`id_verification_in_progress`; an invalid upload from that state is not possible
+because uploads are only accepted in `ready_for_id_verification` or
+`resubmission_required`.
 
 ## Bank session rules
 
@@ -101,6 +108,48 @@ cross-bank counter exists. When exceeded, no case is created; instead the
 session becomes `rejected` and an **unsigned** `Decision` is stored with
 `session_id` and `case_id = NULL`. Signing and delivery are later steps.
 
+## ID document upload (Step 5)
+
+`POST /client/id-document` accepts exactly one multipart field named `file` and
+only when the case is `ready_for_id_verification` or `resubmission_required`.
+Any other `case_status` returns `SESSION_NOT_READY` with
+`details.case_status`. Missing files return `FILE_REQUIRED`; the client
+filename and `Content-Type` are ignored. Validation uses magic bytes, a
+streaming hard cap (`DOCUMENT_MAX_UPLOAD_BYTES`, default 8 MB), Pillow decode
+with `DOCUMENT_MAX_PIXELS`, dimension and aspect-ratio bounds, and rejects
+corrupt/truncated and animated images. EXIF orientation is applied before the
+image is re-encoded as a metadata-free JPEG; GPS/EXIF bytes are discarded.
+
+Invalid uploads return `INVALID_FILE` with a stable `details.reason_code` from
+`FileErrorCode` and `details.attempts_remaining`. Only `file_upload` is
+decremented; other stage counters are untouched. The first invalid upload from
+`ready_for_id_verification` moves the case to `resubmission_required`; a later
+invalid upload stays there. The third failure rejects the case and session,
+stores an unsigned `Decision` with reason `RETRY_LIMIT_EXCEEDED`, and audits
+both the invalid upload and the rejection. The client JWT is rejected on later
+client requests because the session is terminal.
+
+A successful upload returns `document_id`, `case_id`, `case_status`,
+`version`, `checksum_sha256`, `duplicate_document_hash` and `next_step`; it
+never returns a storage path, filename or PII. `duplicate_document_hash` is
+true only when another **non-deleted case of the same bank** shares the
+normalised SHA-256; other banks' cases are deliberately excluded. A new upload
+for a resubmission supersedes the previous Active document (status
+`superseded`), and later stages must select the latest Active `ID_FRONT` row.
+
+Encrypted bytes are written first under an opaque
+`{bank_id}/{case_id}/{uuid}` key using an AES-256-GCM data key wrapped by the
+versioned `STORAGE_MASTER_KEYS` ring. The `documents` row is created afterwards;
+any later DB/status failure deletes the file, and a periodic
+`cleanup_orphan_documents` task removes stale files that never got a row.
+`GET /client/session` adds `id_document_uploaded`, `id_document_version` and
+`last_error_codes` (stable reason codes only). Step 5's
+`enqueue_id_verification(case_id)` hook logs and sets
+`id_verification_in_progress` in the same transaction; Step 6 replaces its body
+with a Celery dispatch. Internal `DocumentService.read_content` allows only
+same-bank reviewers and audits `document_accessed`; no reviewer HTTP endpoint
+exists yet.
+
 ## Rate limits (Redis fixed windows)
 
 | Scope | Setting | Applies to |
@@ -108,20 +157,27 @@ session becomes `rejected` and an **unsigned** `Decision` is stored with
 | API key id | `API_KEY_MAX_REQUESTS` / `API_KEY_RATE_WINDOW_SECONDS` | `/bank/*` |
 | Client IP | `LAUNCH_REDEEM_MAX_FAILURES` / `LAUNCH_REDEEM_WINDOW_SECONDS` | `/client/session/redeem` |
 | Session id | `PERSONAL_INFO_MAX_ATTEMPTS` / `PERSONAL_INFO_ATTEMPT_WINDOW_SECONDS` | `/client/personal-info` |
+| Session id and client IP | `ID_UPLOAD_MAX_REQUESTS` / `ID_UPLOAD_WINDOW_SECONDS` | `/client/id-document` (both windows must allow) |
 
 Exceeding a limit returns `RATE_LIMITED` (HTTP 429). Failed API-key uses are
 audited as `api_key_used_failed` without recording the key material.
 
-## Audit actions added in Step 4
+## Audit actions added in Steps 4–5
 
-`bank_session_created`, `launch_token_redeemed`, `launch_token_rejected`,
-`consent_accepted`, `consent_declined`, `personal_info_rejected_validation`,
-`personal_info_accepted`, `case_created`, `session_expired`,
-`national_id_attempt_limit_exceeded`, `api_key_created`, `api_key_revoked`,
-`api_key_used_failed`.
+Step 4: `bank_session_created`, `launch_token_redeemed`,
+`launch_token_rejected`, `consent_accepted`, `consent_declined`,
+`personal_info_rejected_validation`, `personal_info_accepted`, `case_created`,
+`session_expired`, `national_id_attempt_limit_exceeded`, `api_key_created`,
+`api_key_revoked`, `api_key_used_failed`.
 
-Metadata contains identifiers, status/reason codes, notice version/hash and
-language only — never PII or secrets.
+Step 5: `id_document_uploaded`, `id_document_rejected_invalid`,
+`id_document_superseded`, `document_accessed`, `document_orphan_deleted`,
+`retry_limit_exceeded`.
+
+Metadata contains identifiers, version/key-version labels, status/reason codes,
+notice version/hash and language only — never PII, filenames or secrets. The
+orphan-cleanup event uses the SHA-256 of the storage key as `target_id` because
+`AuditLog.target_id` is a 64-character column.
 
 ## Example end-to-end flow
 
@@ -161,6 +217,11 @@ curl -s -X POST http://localhost:8000/client/personal-info \
   -d '{"full_name":"Ahmed Mohamed","date_of_birth":"1995-05-01",
        "address":"12 Nile Street, Cairo","national_id":"29505011412379","gender":"male"}'
 
-# 5. Client polls progress.
+# 5. Client uploads the ID front (single multipart field "file").
+curl -s -X POST http://localhost:8000/client/id-document \
+  -H "Authorization: Bearer <client-jwt>" \
+  -F 'file=@/path/to/id-front.png;type=image/png'
+
+# 6. Client polls progress (current step, retries, document flag, error codes).
 curl -s http://localhost:8000/client/session -H "Authorization: Bearer <client-jwt>"
 ```

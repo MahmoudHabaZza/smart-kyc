@@ -389,8 +389,13 @@ async def submit_personal_info(
     )
 
 
-def current_step(status: SessionStatus) -> str:
-    """Map a session status to the frontend step name."""
+def current_step(status: SessionStatus, case_status: CaseStatus | None = None) -> str:
+    """Map session/case status to the frontend step name."""
+    if (
+        status is SessionStatus.LINKED_TO_CASE
+        and case_status is CaseStatus.ID_VERIFICATION_IN_PROGRESS
+    ):
+        return "id_verification_in_progress"
     mapping: dict[SessionStatus, str] = {
         SessionStatus.INITIATED: "consent",
         SessionStatus.CONSUMED: "consent",

@@ -30,5 +30,9 @@ celery_app.conf.update(
             "task": "app.workers.tasks.expire_stale_sessions",
             "schedule": settings.session_expiry_scan_seconds,
         },
+        "cleanup-orphan-documents": {
+            "task": "app.workers.tasks.cleanup_orphan_documents",
+            "schedule": settings.document_orphan_cleanup_seconds,
+        },
     },
 )

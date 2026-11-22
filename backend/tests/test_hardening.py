@@ -39,6 +39,8 @@ _DEPLOYMENT_SECRETS: dict[str, str] = {
     "ENCRYPTION_ACTIVE_KEY_VERSION": "v1",
     "BLIND_INDEX_KEY": "deployment-blind-index-key",
     "AUDIT_HMAC_KEY": "deployment-audit-hmac-key",
+    "STORAGE_MASTER_KEYS": '{"v1":"deployment-storage-master-key"}',
+    "STORAGE_ACTIVE_KEY_VERSION": "v1",
     "JWT_SECRET_KEY": "deployment-jwt-secret",
     "CORS_ALLOWED_ORIGINS": '["https://app.example.com"]',
 }
@@ -225,6 +227,9 @@ def test_crypto_keys_are_required_settings(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.delenv("ENCRYPTION_KEYS", raising=False)
     monkeypatch.delenv("ENCRYPTION_ACTIVE_KEY_VERSION", raising=False)
     monkeypatch.delenv("BLIND_INDEX_KEY", raising=False)
+    monkeypatch.delenv("AUDIT_HMAC_KEY", raising=False)
+    monkeypatch.delenv("STORAGE_MASTER_KEYS", raising=False)
+    monkeypatch.delenv("STORAGE_ACTIVE_KEY_VERSION", raising=False)
 
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
@@ -285,12 +290,48 @@ def test_deployment_startup_rejects_invalid_national_id_hmac_key(
 
 @pytest.mark.parametrize("environment", ["staging", "production"])
 @pytest.mark.parametrize(
+    ("variable", "invalid_value"),
+    [
+        ("STORAGE_MASTER_KEYS", None),
+        ("STORAGE_MASTER_KEYS", '{"v1":"dev-only-storage-master-key-change-me"}'),
+        ("STORAGE_ACTIVE_KEY_VERSION", None),
+    ],
+)
+def test_deployment_startup_rejects_invalid_storage_master_key(
+    monkeypatch: pytest.MonkeyPatch,
+    environment: str,
+    variable: str,
+    invalid_value: str | None,
+) -> None:
+    """The dedicated storage key is mandatory outside development."""
+    _deployment_settings_env(monkeypatch, environment, **{variable: invalid_value})
+
+    with pytest.raises(ValidationError, match=r"storage|placeholder"):
+        Settings(_env_file=None)
+
+
+def test_storage_master_key_is_distinct_from_other_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key reused from PII/HMAC/JWT secrets is rejected."""
+    _deployment_settings_env(
+        monkeypatch, "staging", STORAGE_MASTER_KEYS='{"v1":"deployment-blind-index-key"}'
+    )
+
+    with pytest.raises(ValidationError, match="STORAGE_MASTER_KEYS"):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize("environment", ["staging", "production"])
+@pytest.mark.parametrize(
     ("variable", "invalid_value", "expected_in_stderr"),
     [
         ("ENCRYPTION_KEYS", None, "encryption_keys"),
         ("BLIND_INDEX_KEY", None, "blind_index_key"),
         ("ENCRYPTION_KEYS", '{"v1":"dev-only-encryption-key-change-me"}', "placeholder"),
         ("BLIND_INDEX_KEY", "dev-only-blind-index-key-change-me", "placeholder"),
+        ("STORAGE_MASTER_KEYS", None, "storage_master_keys"),
+        ("STORAGE_MASTER_KEYS", '{"v1":"dev-only-storage-master-key-change-me"}', "placeholder"),
     ],
 )
 def test_app_startup_outside_development_rejects_invalid_security_keys(

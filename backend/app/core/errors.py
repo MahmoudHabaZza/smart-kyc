@@ -96,6 +96,19 @@ class FieldErrorCode(StrEnum):
     NATIONAL_ID_GENDER_MISMATCH = "NATIONAL_ID_GENDER_MISMATCH"
 
 
+class FileErrorCode(StrEnum):
+    """Stable reasons returned in ``INVALID_FILE.details.reason_code``."""
+
+    REQUIRED = "FILE_REQUIRED"
+    TOO_LARGE = "FILE_TOO_LARGE"
+    UNSUPPORTED_FORMAT = "FILE_UNSUPPORTED_FORMAT"
+    CORRUPT = "FILE_CORRUPT"
+    ANIMATED = "FILE_ANIMATED"
+    DIMENSIONS_INVALID = "FILE_DIMENSIONS_INVALID"
+    PIXELS_EXCEEDED = "FILE_PIXELS_EXCEEDED"
+    ASPECT_RATIO_INVALID = "FILE_ASPECT_RATIO_INVALID"
+
+
 class ErrorDetail(BaseModel):
     """Body of the error envelope."""
 

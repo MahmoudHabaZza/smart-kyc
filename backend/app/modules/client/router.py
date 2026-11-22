@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 from redis.asyncio import Redis
 from sqlalchemy import select
@@ -14,15 +14,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.deps import get_redis
-from app.core.enums import AuditAction, AuditActorType, RetryStage
+from app.core.enums import AuditAction, AuditActorType, DocumentKind, DocumentStatus, RetryStage
 from app.core.errors import AppError, ErrorCode
 from app.core.rate_limit import FixedWindowLimiter
 from app.core.time import as_utc
 from app.db.session import get_db_session
 from app.modules.audit.service import record_request
 from app.modules.banks.deps import BankAppContext, get_bank_app_context
-from app.modules.cases.models import CaseStageAttempt, VerificationCase
+from app.modules.cases.models import CaseStageAttempt, Document, VerificationCase
 from app.modules.client.deps import ClientContext, get_client_session_context
+from app.modules.client.document_upload import (
+    recent_upload_error_codes,
+    upload_id_document,
+)
 from app.modules.client.security import create_client_token
 from app.modules.client.service import (
     create_bank_session,
@@ -37,6 +41,8 @@ from app.modules.sessions.service import (
     find_session_by_token_hash,
     hash_session_token,
 )
+from app.storage.deps import get_document_store
+from app.storage.service import EncryptedFileStore
 
 bank_router = APIRouter(prefix="/bank", tags=["bank"])
 client_router = APIRouter(prefix="/client", tags=["client"])
@@ -84,6 +90,9 @@ class SessionStatusResponse(BaseModel):
     case_status: str | None
     current_step: str
     retry_counters_remaining: dict[str, int]
+    id_document_uploaded: bool = False
+    id_document_version: int | None = None
+    last_error_codes: list[str] = Field(default_factory=list)
     expires_at: datetime
     return_url: str | None
 
@@ -126,6 +135,18 @@ class PersonalInfoResponse(BaseModel):
     message: str = "Personal information recorded."
 
 
+class IdDocumentUploadResponse(BaseModel):
+    """Confirmation for one encrypted, normalised ID-front image."""
+
+    document_id: uuid.UUID
+    case_id: uuid.UUID
+    case_status: str
+    version: int
+    checksum_sha256: str
+    duplicate_document_hash: bool
+    next_step: str
+
+
 def get_redeem_limiter(redis: Redis = Depends(get_redis)) -> FixedWindowLimiter:
     """Per-IP limiter for the public redemption endpoint."""
     settings = get_settings()
@@ -145,6 +166,17 @@ def get_personal_info_limiter(redis: Redis = Depends(get_redis)) -> FixedWindowL
         namespace="personal-info",
         max_hits=settings.personal_info_max_attempts,
         window_seconds=settings.personal_info_attempt_window_seconds,
+    )
+
+
+def get_id_upload_limiter(redis: Redis = Depends(get_redis)) -> FixedWindowLimiter:
+    """Separate fixed-window limiter for ID uploads (session and IP keys)."""
+    settings = get_settings()
+    return FixedWindowLimiter(
+        redis,
+        namespace="id-document-upload",
+        max_hits=settings.id_upload_max_requests,
+        window_seconds=settings.id_upload_window_seconds,
     )
 
 
@@ -249,7 +281,7 @@ async def get_session_status(
     context: ClientContext = Depends(get_client_session_context),
     session: AsyncSession = Depends(get_db_session),
 ) -> SessionStatusResponse:
-    """Return session/case status, current step and remaining retry allowances."""
+    """Return session/case progress, ID-stage info and stable error codes."""
     entity = context.verification_session
     case = (
         await session.execute(
@@ -263,18 +295,37 @@ async def get_session_status(
         if case is not None
         else []
     )
-    used = {row.stage: row.attempts for row in attempts}
+    document = (
+        (
+            await session.execute(
+                select(Document).where(
+                    Document.case_id == case.id,
+                    Document.kind == DocumentKind.ID_FRONT,
+                    Document.status == DocumentStatus.ACTIVE,
+                )
+            )
+        ).scalar_one_or_none()
+        if case is not None
+        else None
+    )
     settings = get_settings()
+    used = {row.stage: row.attempts for row in attempts}
     remaining = {
         stage.value: max(0, settings.max_stage_attempts - used.get(stage, 0))
         for stage in RetryStage
     }
+    error_codes = (
+        await recent_upload_error_codes(session, target_id=case.id) if case is not None else []
+    )
     return SessionStatusResponse(
         session_id=entity.id,
         session_status=entity.status,
         case_status=case.status.value if case is not None else None,
-        current_step=current_step(entity.status),
+        current_step=current_step(entity.status, case.status if case is not None else None),
         retry_counters_remaining=remaining,
+        id_document_uploaded=document is not None,
+        id_document_version=document.version if document is not None else None,
+        last_error_codes=error_codes,
         expires_at=entity.expires_at,
         return_url=entity.return_url,
     )
@@ -345,5 +396,61 @@ async def personal_info(
         case_id=outcome.case_id,
         case_status=outcome.case_status.value,
         national_id_masked=outcome.national_id_masked,
+        next_step=outcome.next_step,
+    )
+
+
+@client_router.post(
+    "/id-document",
+    response_model=IdDocumentUploadResponse,
+    summary="Upload one ID-front image",
+)
+async def id_document(
+    request: Request,
+    file: UploadFile = File(..., description="One JPEG, PNG or WebP image of the ID front"),
+    context: ClientContext = Depends(get_client_session_context),
+    session: AsyncSession = Depends(get_db_session),
+    limiter: FixedWindowLimiter = Depends(get_id_upload_limiter),
+    store: EncryptedFileStore = Depends(get_document_store),
+) -> IdDocumentUploadResponse:
+    """Validate, encrypt and persist the portrait-side ID document."""
+    entity: VerificationSession = context.verification_session
+    session_allowed = await limiter.allow(f"session:{entity.id}")
+    ip = request.client.host if request.client else "unknown"
+    ip_allowed = await limiter.allow(f"ip:{ip}")
+    if not (session_allowed and ip_allowed):
+        raise AppError(
+            ErrorCode.RATE_LIMITED,
+            "Too many ID-document uploads for this session or address.",
+            status_code=429,
+        )
+
+    case = (
+        await session.execute(
+            select(VerificationCase).where(VerificationCase.session_id == entity.id)
+        )
+    ).scalar_one_or_none()
+    if case is None:
+        raise AppError(
+            ErrorCode.SESSION_NOT_READY,
+            "Personal information must be submitted before uploading a document.",
+            status_code=409,
+        )
+
+    outcome = await upload_id_document(
+        session,
+        case=case,
+        entity=entity,
+        upload=file,
+        request=request,
+        store=store,
+    )
+    return IdDocumentUploadResponse(
+        document_id=outcome.document_id,
+        case_id=outcome.case_id,
+        case_status=outcome.case_status.value,
+        version=outcome.version,
+        checksum_sha256=outcome.checksum_sha256,
+        duplicate_document_hash=outcome.duplicate_document_hash,
         next_step=outcome.next_step,
     )
