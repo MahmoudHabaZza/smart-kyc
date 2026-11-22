@@ -22,11 +22,12 @@ loaded under platform scope only to verify ownership
 (`app/modules/cases/service.py::case_tenant_scope`), then the tenant context is
 installed from the persisted `case.bank_id` before any business query runs.
 
-Two deliberate platform-scope reads exist in Step 4: resolving a launch token
-(bank not known until the row is found) and counting recent cases across all
-banks for a national ID's blind index (abuse limit). A pre-case rejection is a
-`decisions` row with `session_id` set and `case_id = NULL`, still owned by the
-session's bank.
+The only deliberate platform-scope read in Step 4 is resolving a launch token
+(bank not known until the row is found). The national-ID abuse limit is counted
+in the active tenant scope: it matches the keyed blind index but only cases
+owned by the current bank, and there is no cross-bank counter. A pre-case
+rejection is a `decisions` row with `session_id` set and `case_id = NULL`, still
+owned by the session's bank.
 
 ## Platform-managed tables
 

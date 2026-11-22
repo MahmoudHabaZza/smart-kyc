@@ -15,7 +15,7 @@ from app.core.crypto import blind_index
 from app.core.enums import AuditAction, AuditActorType, DecisionOutcome, DecisionSource
 from app.core.errors import AppError, ErrorCode, FieldIssue
 from app.core.time import as_utc
-from app.db.tenancy import platform_scope
+from app.db.tenancy import require_bank_id
 from app.modules.audit.service import record_request
 from app.modules.banks.models import Bank
 from app.modules.cases.models import CaseStatus, VerificationCase
@@ -237,16 +237,17 @@ async def record_consent(
 
 
 async def _recent_case_count(session: AsyncSession, blind: str, *, window_seconds: int) -> int:
-    """Count cases for a national ID across all banks within the abuse window."""
+    """Count recent cases for one national ID inside the active bank's tenant scope."""
+    bank_id = require_bank_id()
     cutoff = datetime.now(UTC) - timedelta(seconds=window_seconds)
-    with platform_scope():
-        result = await session.execute(
-            select(func.count(VerificationCase.id)).where(
-                VerificationCase.national_id_blind_index == blind,
-                VerificationCase.created_at >= cutoff,
-            )
+    result = await session.execute(
+        select(func.count(VerificationCase.id)).where(
+            VerificationCase.bank_id == bank_id,
+            VerificationCase.national_id_blind_index == blind,
+            VerificationCase.created_at >= cutoff,
         )
-        return int(result.scalar_one())
+    )
+    return int(result.scalar_one())
 
 
 async def _reject_for_national_id_limit(

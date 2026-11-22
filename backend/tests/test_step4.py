@@ -623,6 +623,49 @@ async def test_national_id_attempt_limit_creates_only_an_unsigned_rejection(
     assert len(limit_events) == 1
 
 
+async def test_national_id_attempt_limit_is_scoped_to_the_active_bank(
+    api_client: TestClient,
+    bank_api_keys: dict[str, str],
+    session_factory: async_sessionmaker[AsyncSession],
+    seeded: dict[str, Any],
+) -> None:
+    """Another bank's attempts for the same blind index must not be counted."""
+    settings = get_settings()
+    await _seed_cases(session_factory, seeded["bank_a"], _VALID_ID, settings.national_id_max_cases)
+
+    exhausted = _start_session(api_client, bank_api_keys["a"], "limit-bank-a")
+    exhausted_token = _redeem(api_client, exhausted["launch_token"])
+    _accepted_consent(api_client, exhausted_token)
+    assert _personal_info(api_client, exhausted_token).status_code == 409
+
+    fresh = _start_session(api_client, bank_api_keys["b"], "limit-bank-b", return_url=_REDIRECT_B)
+    fresh_token = _redeem(api_client, fresh["launch_token"])
+    _accepted_consent(api_client, fresh_token)
+    created = _personal_info(api_client, fresh_token)
+    assert created.status_code == 200, created.text
+    assert created.json()["case_status"] == CaseStatus.READY_FOR_ID_VERIFICATION.value
+
+    async with session_factory() as session:
+        with platform_scope():
+            case = (
+                await session.execute(
+                    select(VerificationCase).where(
+                        VerificationCase.session_id == uuid.UUID(fresh["session_id"])
+                    )
+                )
+            ).scalar_one()
+            rejection = (
+                await session.execute(
+                    select(Decision).where(Decision.session_id == uuid.UUID(fresh["session_id"]))
+                )
+            ).scalar_one_or_none()
+
+    assert case.bank_id == seeded["bank_b"]
+    assert case.national_id_blind_index == blind_index(_VALID_ID)
+    assert case.national_id_attempt_count == 1
+    assert rejection is None
+
+
 # --- Session expiry ----------------------------------------------------------
 
 

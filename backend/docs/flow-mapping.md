@@ -94,10 +94,12 @@ rest, the blind index is keyed separately, the case is created at
 audit events are appended. A second submission returns `PERSONAL_INFO_CONFLICT`.
 Responses contain only a masked national ID and never full PII.
 
-Abuse limit: at most `NATIONAL_ID_MAX_CASES` cases per national ID within
-`NATIONAL_ID_WINDOW_SECONDS` across banks. When exceeded, no case is created;
-instead the session becomes `rejected` and an **unsigned** `Decision` is stored
-with `session_id` and `case_id = NULL`. Signing and delivery are later steps.
+Abuse limit: at most `NATIONAL_ID_MAX_CASES` cases per national ID **per bank**
+within `NATIONAL_ID_WINDOW_SECONDS`. The count matches the keyed blind index in
+the active tenant scope; attempts made by other banks never contribute and no
+cross-bank counter exists. When exceeded, no case is created; instead the
+session becomes `rejected` and an **unsigned** `Decision` is stored with
+`session_id` and `case_id = NULL`. Signing and delivery are later steps.
 
 ## Rate limits (Redis fixed windows)
 
