@@ -35,6 +35,9 @@ class Decision(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
         UniqueConstraint("session_id", name="uq_decisions_session_id"),
     )
 
+    # TODO(later step): pre-case rejections have case_id = NULL and only a
+    # session_id; signing and bank callback delivery must resolve the bank and
+    # return target through that session instead of assuming a case exists.
     case_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("verification_cases.id", ondelete="CASCADE"), nullable=True
     )
