@@ -1,0 +1,144 @@
+"""Stable API error codes and the single global error envelope.
+
+Every error response has the same shape so the frontend can map codes to
+Arabic/English messages without parsing human-readable text::
+
+    {"error": {"code": "VALIDATION_ERROR", "message": "...", "details": {...}}}
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from app.core.logging import get_logger
+
+log = get_logger(__name__)
+
+
+class ErrorCode(StrEnum):
+    """Machine-readable, stable error codes (never change an existing value)."""
+
+    INTERNAL_ERROR = "INTERNAL_ERROR"
+    REQUEST_ERROR = "REQUEST_ERROR"
+    VALIDATION_ERROR = "VALIDATION_ERROR"
+    NOT_FOUND = "NOT_FOUND"
+    METHOD_NOT_ALLOWED = "METHOD_NOT_ALLOWED"
+    UNAUTHORIZED = "UNAUTHORIZED"
+    FORBIDDEN = "FORBIDDEN"
+    CONFLICT = "CONFLICT"
+    RATE_LIMITED = "RATE_LIMITED"
+    SERVICE_UNAVAILABLE = "SERVICE_UNAVAILABLE"
+    DATABASE_UNAVAILABLE = "DATABASE_UNAVAILABLE"
+    REDIS_UNAVAILABLE = "REDIS_UNAVAILABLE"
+
+    # Reserved for the domain modules added in later steps.
+    BANK_API_KEY_INVALID = "BANK_API_KEY_INVALID"
+    SESSION_INVALID = "SESSION_INVALID"
+    SESSION_EXPIRED = "SESSION_EXPIRED"
+    SESSION_CONSUMED = "SESSION_CONSUMED"
+    CONSENT_REQUIRED = "CONSENT_REQUIRED"
+    INVALID_NATIONAL_ID = "INVALID_NATIONAL_ID"
+    INVALID_FILE = "INVALID_FILE"
+    RETRY_LIMIT_EXCEEDED = "RETRY_LIMIT_EXCEEDED"
+    AI_PROVIDER_ERROR = "AI_PROVIDER_ERROR"
+    SIGNING_ERROR = "SIGNING_ERROR"
+    CALLBACK_FAILED = "CALLBACK_FAILED"
+
+
+class ErrorDetail(BaseModel):
+    """Body of the error envelope."""
+
+    code: ErrorCode
+    message: str
+    details: dict[str, Any] | None = None
+
+
+class ErrorResponse(BaseModel):
+    """Top-level error envelope returned by every error path."""
+
+    error: ErrorDetail
+
+
+class AppError(Exception):
+    """Domain/application exception carrying a stable error code."""
+
+    def __init__(
+        self,
+        code: ErrorCode,
+        message: str,
+        *,
+        status_code: int = 400,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status_code = status_code
+        self.details = details
+
+
+_HTTP_ERROR_CODES: dict[int, ErrorCode] = {
+    400: ErrorCode.REQUEST_ERROR,
+    401: ErrorCode.UNAUTHORIZED,
+    403: ErrorCode.FORBIDDEN,
+    404: ErrorCode.NOT_FOUND,
+    405: ErrorCode.METHOD_NOT_ALLOWED,
+    409: ErrorCode.CONFLICT,
+    422: ErrorCode.VALIDATION_ERROR,
+    429: ErrorCode.RATE_LIMITED,
+}
+
+
+def _error_response(
+    code: ErrorCode,
+    message: str,
+    status_code: int,
+    details: dict[str, Any] | None = None,
+) -> JSONResponse:
+    body = ErrorResponse(error=ErrorDetail(code=code, message=message, details=details))
+    return JSONResponse(status_code=status_code, content=jsonable_encoder(body))
+
+
+def register_exception_handlers(app: FastAPI) -> None:
+    """Install the global exception -> stable-error-envelope handlers."""
+
+    @app.exception_handler(AppError)
+    async def handle_app_error(_: Request, exc: AppError) -> JSONResponse:
+        log.warning("api.error", code=exc.code.value, status=exc.status_code, message=exc.message)
+        return _error_response(exc.code, exc.message, exc.status_code, exc.details)
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+        return _error_response(
+            ErrorCode.VALIDATION_ERROR,
+            "The request payload is invalid.",
+            422,
+            {"errors": jsonable_encoder(exc.errors())},
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http_error(_: Request, exc: StarletteHTTPException) -> JSONResponse:
+        code = _HTTP_ERROR_CODES.get(exc.status_code, ErrorCode.REQUEST_ERROR)
+        return _error_response(code, str(exc.detail), exc.status_code)
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+        log.exception(
+            "api.unhandled_error",
+            path=request.url.path,
+            method=request.method,
+            error=str(exc),
+        )
+        return _error_response(
+            ErrorCode.INTERNAL_ERROR,
+            "An unexpected internal error occurred.",
+            500,
+        )

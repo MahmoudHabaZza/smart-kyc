@@ -1,0 +1,47 @@
+"""ASGI entrypoint for the Smart e-KYC Platform API."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import cast
+
+from fastapi import FastAPI
+from redis.asyncio import Redis
+
+from app import __version__
+from app.core.config import get_settings
+from app.core.errors import register_exception_handlers
+from app.core.health import router as health_router
+from app.core.logging import configure_logging, get_logger
+from app.db.session import engine
+
+settings = get_settings()
+log = get_logger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Initialise shared clients on startup and release them on shutdown."""
+    configure_logging(settings)
+    app.state.redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    log.info("api.started", environment=settings.environment, version=__version__)
+    try:
+        yield
+    finally:
+        redis_client = cast("Redis", app.state.redis)
+        await redis_client.aclose()
+        await engine.dispose()
+        log.info("api.stopped")
+
+
+app = FastAPI(
+    title=settings.app_name,
+    version=__version__,
+    description="AI-powered remote identity verification for banks (Egyptian national ID).",
+    debug=settings.debug,
+    lifespan=lifespan,
+)
+
+register_exception_handlers(app)
+app.include_router(health_router)

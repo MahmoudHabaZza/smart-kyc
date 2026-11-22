@@ -1,0 +1,10 @@
+# Keep text files LF in the working tree on every OS (Dockerfiles, scripts, YAML).
+* text=auto eol=lf
+
+# Binary assets must never be normalised.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
