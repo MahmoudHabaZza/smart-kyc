@@ -25,7 +25,11 @@ Enums are `StrEnum`; SQLAlchemy persists their `.value` via
 | — (internal) | `SessionStatus.LINKED_TO_CASE` | `linked_to_case` | Verification case created |
 | — (internal) | `SessionStatus.COMPLETED` | `completed` | Terminal: flow finished |
 | "Cancelled - Consent Declined" | `SessionStatus.CANCELLED_CONSENT_DECLINED` | `cancelled_consent_declined` | Terminal: client declined consent |
+| "Rejected" | `SessionStatus.REJECTED` | `rejected` | Terminal: pre-case rejection (e.g. national-ID attempt limit); an unsigned `Decision` is stored with `session_id` and `case_id = NULL` |
 | — (internal) | `SessionStatus.EXPIRED` | `expired` | Terminal: time limit reached |
+
+`GET /client/session` also exposes a `current_step` derived from the session
+status. The exact status → frontend step mapping is in `docs/flow-mapping.md`.
 
 ## Case statuses
 

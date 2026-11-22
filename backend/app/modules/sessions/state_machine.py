@@ -22,16 +22,18 @@ ALLOWED_SESSION_TRANSITIONS: dict[SessionStatus, frozenset[SessionStatus]] = {
     SessionStatus.CONSENTED: frozenset(
         {
             SessionStatus.PERSONAL_INFO_SUBMITTED,
+            SessionStatus.REJECTED,
             SessionStatus.EXPIRED,
             SessionStatus.CANCELLED_CONSENT_DECLINED,
         }
     ),
     SessionStatus.PERSONAL_INFO_SUBMITTED: frozenset(
-        {SessionStatus.LINKED_TO_CASE, SessionStatus.EXPIRED}
+        {SessionStatus.LINKED_TO_CASE, SessionStatus.REJECTED, SessionStatus.EXPIRED}
     ),
     SessionStatus.LINKED_TO_CASE: frozenset({SessionStatus.COMPLETED, SessionStatus.EXPIRED}),
     SessionStatus.COMPLETED: frozenset(),
     SessionStatus.CANCELLED_CONSENT_DECLINED: frozenset(),
+    SessionStatus.REJECTED: frozenset(),
     SessionStatus.EXPIRED: frozenset(),
 }
 

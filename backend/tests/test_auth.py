@@ -36,6 +36,8 @@ def _token_with_claims(user_id: uuid.UUID, role: UserRole, **extra: Any) -> str:
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(seconds=900)).timestamp()),
         "iss": "smart-ekyc-backend",
+        "aud": "ekyc-platform",
+        "typ": "platform",
         **extra,
     }
     return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)

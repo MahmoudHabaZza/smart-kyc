@@ -105,3 +105,18 @@ class AuditAction(StrEnum):
     USER_CREATED = "user.created"
     USER_UPDATED = "user.updated"
     USER_SUSPENDED = "user.suspended"
+
+    # Step 4: bank integration, sessions, consent and case creation.
+    BANK_SESSION_CREATED = "bank_session_created"
+    LAUNCH_TOKEN_REDEEMED = "launch_token_redeemed"
+    LAUNCH_TOKEN_REJECTED = "launch_token_rejected"
+    CONSENT_ACCEPTED = "consent_accepted"
+    CONSENT_DECLINED = "consent_declined"
+    PERSONAL_INFO_REJECTED_VALIDATION = "personal_info_rejected_validation"
+    PERSONAL_INFO_ACCEPTED = "personal_info_accepted"
+    CASE_CREATED = "case_created"
+    SESSION_EXPIRED = "session_expired"
+    NATIONAL_ID_ATTEMPT_LIMIT_EXCEEDED = "national_id_attempt_limit_exceeded"
+    API_KEY_CREATED = "api_key_created"
+    API_KEY_REVOKED = "api_key_revoked"
+    API_KEY_USED_FAILED = "api_key_used_failed"

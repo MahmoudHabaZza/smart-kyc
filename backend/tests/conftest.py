@@ -44,7 +44,7 @@ from app.main import app
 from app.modules.audit.schema import SQLITE_AUDIT_TRIGGERS
 from app.modules.auth.models import User
 from app.modules.auth.security import hash_password
-from app.modules.banks.service import create_bank
+from app.modules.banks.service import create_api_key, create_bank
 
 TEST_PASSWORD = "Testing123!"
 _TEST_PASSWORD_HASH = hash_password(TEST_PASSWORD)
@@ -166,8 +166,20 @@ async def seeded(session_factory: async_sessionmaker[AsyncSession]) -> dict[str,
     """Two banks, platform staff and bank reviewers with real password hashes."""
     async with session_factory() as session:
         with platform_scope():
-            bank_a = await create_bank(session, name="Bank A", code="BKA")
-            bank_b = await create_bank(session, name="Bank B", code="BKB")
+            bank_a = await create_bank(
+                session,
+                name="Bank A",
+                code="BKA",
+                allowed_redirect_urls=["https://bank-a.example/return"],
+                callback_url="https://bank-a.example/callback",
+            )
+            bank_b = await create_bank(
+                session,
+                name="Bank B",
+                code="BKB",
+                allowed_redirect_urls=["https://bank-b.example/return"],
+                callback_url="https://bank-b.example/callback",
+            )
 
             admin = User(
                 bank_id=None,
@@ -222,6 +234,19 @@ async def seeded(session_factory: async_sessionmaker[AsyncSession]) -> dict[str,
         "suspended_user": suspended_user.id,
         "suspended_user_email": suspended_user.email,
     }
+
+
+@pytest.fixture
+async def bank_api_keys(
+    session_factory: async_sessionmaker[AsyncSession], seeded: dict[str, Any]
+) -> dict[str, str]:
+    """One raw API key per seeded bank for bank-app authentication tests."""
+    async with session_factory() as session:
+        with platform_scope():
+            _, key_a = await create_api_key(session, bank_id=seeded["bank_a"], label="bank-a")
+            _, key_b = await create_api_key(session, bank_id=seeded["bank_b"], label="bank-b")
+            await session.commit()
+    return {"a": key_a, "b": key_b}
 
 
 @pytest.fixture

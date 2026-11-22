@@ -2,7 +2,8 @@
 
 AI-powered remote identity verification for banks (Egyptian national ID).
 This repository is developed **one step per commit**; the current state is
-**Step 3: authentication, RBAC and a tamper-evident audit log**.
+**Step 4: bank API keys, sessions, consent, personal information and case
+creation** (the national ID structure validator was added in its own commit).
 
 ## What exists today
 
@@ -14,18 +15,22 @@ This repository is developed **one step per commit**; the current state is
   tenant-scoped encrypted schema from Step 2.
 - Central multi-tenancy guards: tenant-scoped queries fail closed without a
   bank context; platform tables are explicitly marked `PlatformManaged`.
-- Celery app with smoke-test tasks and a tenant-safe `process_case` template
-  that requires explicit `bank_id`/`case_id`.
+- Celery app with smoke-test tasks, a tenant-safe `process_case` template and
+  the periodic `expire_stale_sessions` task.
 - JWT login with Argon2 password hashing, Redis-backed per-IP/per-email
   lockout, `get_current_user`, `require_roles(...)` and `GET /auth/me`.
 - Append-only `audit_logs` with a monotonic sequence, dedicated-key HMAC hash
   chain, database triggers, PII sanitizer, read endpoints and a verification
   CLI.
-- Docker Compose stack: `api`, `worker`, `postgres`, `redis`.
+- Bank-app API keys (hash-only storage, rate limits, CLI provisioning),
+  single-use launch tokens, client JWTs, versioned consent and an encrypted
+  personal-information flow that creates the verification case in one
+  transaction.
+- National ID structure validation without an invented check digit (14 digits,
+  century, real non-future date, governorate including 88, gender parity and
+  DOB/gender cross-checks).
+- Docker Compose stack: `api`, `worker`, `beat`, `postgres`, `redis`.
 - pytest, ruff, mypy and pre-commit configuration.
-
-Bank-app API-key authentication is intentionally deferred to **Step 4** with
-sessions.
 
 ## Layout
 
@@ -42,12 +47,15 @@ backend/
     modules/
       audit/              append-only hash-chained audit log
       auth/               users, JWT login, RBAC, bootstrap CLI
-      banks/ sessions/ cases/ review/ ... domain modules
+      banks/               bank provisioning, API keys, bank-app auth
+      sessions/            launch tokens, state machine, expiry
+      client/              session, consent and personal-info endpoints
+      cases/ review/ ...   remaining domain modules
     ai/                   provider interfaces + mocks (Step 6)
-    workers/              Celery app and tasks
+    workers/              Celery app, tasks and beat schedule
     storage/              encrypted storage abstraction (Step 5)
   alembic/                migration environment and versions
-  docs/                   status-mapping.md, data-ownership.md
+  docs/                   status-mapping.md, flow-mapping.md, data-ownership.md
   tests/
   Dockerfile, docker-compose.yml, pyproject.toml, .env.example
 ```
@@ -67,7 +75,7 @@ cd backend
 cp .env.example .env        # set real secrets (at least outside development)
 docker compose up -d --build
 curl http://localhost:8000/health
-docker compose logs -f api worker
+docker compose logs -f api worker beat
 docker compose down         # add -v to erase dev data
 ```
 
@@ -140,6 +148,46 @@ are stored as Argon2id hashes; refresh tokens are deliberately deferred.
 
 Reviewers receive `403 FORBIDDEN` on both audit endpoints.
 
+Platform-user JWTs (`typ=platform`, `aud=ekyc-platform`) cannot be used on
+client endpoints; client JWTs (`typ=client`, `aud=ekyc-client`) cannot be used on
+platform endpoints.
+
+## Bank integration and client flow (Step 4)
+
+Provision a bank (including its exact redirect allow-list) and an API key with
+the operator CLI; raw keys are printed once and only SHA-256 hashes are stored:
+
+```bash
+python -m app.modules.banks.cli create-bank --name "Bank A" --code BKA \
+  --allowed-redirect-url "https://bank-a.example/return" \
+  --callback-url "https://bank-a.example/callback" --default-language ar
+python -m app.modules.banks.cli create-api-key --bank-id <bank-id> --label bank-a
+# Also available: revoke-api-key, rotate-api-key
+```
+
+Endpoints (full contract, curl flow and error codes in
+`docs/flow-mapping.md`):
+
+- `POST /bank/sessions` (`X-API-Key`) — idempotent per bank + `client_reference`;
+  reissue invalidates the previous launch token. `return_url` must be in the
+  bank's allow-list.
+- `POST /client/session/redeem` — single-use, atomic launch-token redemption in
+  exchange for a short-lived client JWT.
+- `GET /client/session`, `GET /client/consent-notice`, `POST /client/consent`,
+  `POST /client/personal-info` — client JWT flow; consent decisions are final
+  and idempotent, personal information is encrypted and the case is created in
+  one transaction.
+
+Sessions expire lazily on client requests and via the `beat` service running
+`app.workers.tasks.expire_stale_sessions`. Rate limits are Redis-backed per API
+key, per redeeming IP and per session. Responses expose only a masked national
+ID (`29**********79`); audit metadata never contains PII.
+
+The national ID validator (`app/core/national_id.py`) checks only officially
+published structure — no check digit is invented. See `docs/flow-mapping.md`
+for the full rule list and `docs/status-mapping.md` for the new `rejected`
+session status used by pre-case rejections.
+
 ## Audit log
 
 `audit_logs` stores: `id`, `sequence_number`, `actor_type`, `actor_id`,
@@ -165,15 +213,18 @@ Reviewers receive `403 FORBIDDEN` on both audit endpoints.
   non-zero when tampering is detected.
 
 Implemented actions: `auth.login.success`, `auth.login.failure`,
-`auth.lockout`, `user.created`, `user.updated`, `user.suspended`.
+`auth.lockout`, `user.created`, `user.updated`, `user.suspended`,
+`bank_session_created`, `launch_token_redeemed`, `launch_token_rejected`,
+`consent_accepted`, `consent_declined`, `personal_info_rejected_validation`,
+`personal_info_accepted`, `case_created`, `session_expired`,
+`national_id_attempt_limit_exceeded`, `api_key_created`, `api_key_revoked`,
+`api_key_used_failed`.
 
 Actions planned for later steps (documented now so we do not invent ad-hoc
-strings): `session.created`, `session.consumed`, `consent.granted`,
-`consent.revoked`, `document.uploaded`, `document.replaced`,
-`ai.stage.started`, `ai.stage.completed`, `ai.stage.failed`,
-`decision.issued`, `manual_review.opened`, `manual_review.submitted`,
-`callback.sent`, `callback.failed`, `bank_api_key.created`,
-`bank_api_key.revoked`.
+strings): `document.uploaded`, `document.replaced`, `ai.stage.started`,
+`ai.stage.completed`, `ai.stage.failed`, `decision.issued`,
+`manual_review.opened`, `manual_review.submitted`, `callback.sent`,
+`callback.failed`.
 
 ## Data ownership
 
@@ -190,14 +241,16 @@ All errors share one shape so the frontend can localise messages:
 {"error": {"code": "VALIDATION_ERROR", "message": "...", "details": {}}}
 ```
 
-Codes are defined once in `app/core/errors.py` (`ErrorCode`).
+Codes are defined once in `app/core/errors.py` (`ErrorCode` and
+`FieldErrorCode` for per-field validation details).
 
 ## Roadmap
 
 1. Step 1 — scaffolding, health check, tooling.
 2. Step 2 — DB models, migrations, multi-tenancy base and status mapping.
-3. **Step 3 (current)** — auth, RBAC and hash-chained audit log.
-4. Bank sessions, consent, personal info and national ID validator.
+3. Auth, RBAC and hash-chained audit log.
+4. **Step 4 (current)** — bank API keys, sessions, consent, personal info,
+   case creation and the national ID structure validator.
 5. Encrypted storage, ID upload and file validation.
 6. AI interfaces, mock providers and Celery pipeline.
 7. ID verification stage with retry counters.

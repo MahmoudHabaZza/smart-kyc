@@ -12,6 +12,7 @@ import uuid
 
 from app.db.session import SessionFactory
 from app.modules.cases.service import case_tenant_scope
+from app.modules.sessions.service import expire_stale_sessions
 from app.workers.celery import celery_app
 
 
@@ -43,3 +44,17 @@ def process_case(bank_id: str, case_id: str) -> str:
     closed when no context is active.
     """
     return asyncio.run(_process_case(uuid.UUID(bank_id), uuid.UUID(case_id)))
+
+
+async def _expire_sessions() -> int:
+    """Mark stale sessions expired (platform-wide maintenance, no tenant)."""
+    async with SessionFactory() as session:
+        expired = await expire_stale_sessions(session)
+        await session.commit()
+        return len(expired)
+
+
+@celery_app.task(name="app.workers.tasks.expire_stale_sessions")
+def expire_stale_sessions_task() -> int:
+    """Periodic beat task backing lazy, per-request session expiry."""
+    return asyncio.run(_expire_sessions())

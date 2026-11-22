@@ -15,7 +15,11 @@ from app.core.config import get_settings
 from app.core.enums import UserRole
 from app.core.errors import AppError, ErrorCode
 
-_JWT_ISSUER = "smart-ekyc-backend"
+JWT_ISSUER = "smart-ekyc-backend"
+PLATFORM_AUDIENCE = "ekyc-platform"
+CLIENT_AUDIENCE = "ekyc-client"
+PLATFORM_TOKEN_TYPE = "platform"
+CLIENT_TOKEN_TYPE = "client"
 _password_hasher = PasswordHasher()
 # Used only to spend comparable time when an email does not exist, so login
 # failures never reveal whether the account is registered.
@@ -59,7 +63,9 @@ def create_access_token(user_id: uuid.UUID, role: UserRole | str) -> str:
         "role": getattr(role, "value", role),
         "iat": int(now.timestamp()),
         "exp": int(expires_at.timestamp()),
-        "iss": _JWT_ISSUER,
+        "iss": JWT_ISSUER,
+        "aud": PLATFORM_AUDIENCE,
+        "typ": PLATFORM_TOKEN_TYPE,
     }
     return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
 
@@ -72,9 +78,12 @@ def decode_access_token(token: str) -> TokenPayload:
             token,
             settings.jwt_secret_key,
             algorithms=[settings.jwt_algorithm],
-            issuer=_JWT_ISSUER,
-            options={"require": ["exp", "iat", "sub"]},
+            issuer=JWT_ISSUER,
+            audience=PLATFORM_AUDIENCE,
+            options={"require": ["exp", "iat", "sub", "aud"]},
         )
+        if payload.get("typ") != PLATFORM_TOKEN_TYPE:
+            raise InvalidTokenError("not a platform token")
         user_id = uuid.UUID(str(payload["sub"]))
     except (InvalidTokenError, KeyError, ValueError, TypeError) as exc:
         raise AppError(

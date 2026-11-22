@@ -25,4 +25,10 @@ celery_app.conf.update(
     timezone="UTC",
     enable_utc=True,
     worker_prefetch_multiplier=1,
+    beat_schedule={
+        "expire-stale-sessions": {
+            "task": "app.workers.tasks.expire_stale_sessions",
+            "schedule": settings.session_expiry_scan_seconds,
+        },
+    },
 )

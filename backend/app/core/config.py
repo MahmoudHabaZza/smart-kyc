@@ -80,6 +80,21 @@ class Settings(BaseSettings):
     # chain appends (only the number matters, and it must be stable).
     audit_chain_lock_key: int = 8_461_320_776
 
+    # Bank integration and client sessions (Step 4).
+    session_ttl_seconds: int = Field(default=900, gt=0)
+    client_token_ttl_seconds: int = Field(default=600, gt=0)
+    api_key_max_requests: int = Field(default=60, gt=0)
+    api_key_rate_window_seconds: int = Field(default=60, gt=0)
+    launch_redeem_max_failures: int = Field(default=10, gt=0)
+    launch_redeem_window_seconds: int = Field(default=300, gt=0)
+    personal_info_max_attempts: int = Field(default=10, gt=0)
+    personal_info_attempt_window_seconds: int = Field(default=300, gt=0)
+    min_age_years: int = Field(default=18, gt=0)
+    national_id_max_cases: int = Field(default=3, gt=0)
+    national_id_window_seconds: int = Field(default=86_400, gt=0)
+    session_expiry_scan_seconds: float = Field(default=60.0, gt=0)
+    cors_allowed_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
+
     @field_validator("log_level")
     @classmethod
     def normalize_log_level(cls, value: str) -> str:
@@ -111,6 +126,15 @@ class Settings(BaseSettings):
             if any(secret.startswith(_PLACEHOLDER_PREFIXES) for secret in secrets):
                 msg = "Replace all placeholder secrets before deploying to staging/production."
                 raise ValueError(msg)
+            if "*" in self.cors_allowed_origins:
+                msg = "Wildcard CORS origins are forbidden outside development."
+                raise ValueError(msg)
+        if any(
+            not origin.startswith(("http://", "https://")) and origin != "*"
+            for origin in self.cors_allowed_origins
+        ):
+            msg = "CORS origins must be absolute http(s) URLs (or '*' in development)."
+            raise ValueError(msg)
         return self
 
 

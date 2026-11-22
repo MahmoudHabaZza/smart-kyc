@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from typing import cast
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 
 from app import __version__
@@ -17,6 +18,7 @@ from app.core.logging import configure_logging, get_logger
 from app.db.session import engine
 from app.modules.audit.router import router as audit_router
 from app.modules.auth.router import router as auth_router
+from app.modules.client.router import bank_router, client_router
 
 settings = get_settings()
 log = get_logger(__name__)
@@ -46,6 +48,16 @@ app = FastAPI(
 )
 
 register_exception_handlers(app)
+if settings.cors_allowed_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_allowed_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-API-Key"],
+    )
 app.include_router(health_router)
 app.include_router(auth_router)
 app.include_router(audit_router)
+app.include_router(bank_router)
+app.include_router(client_router)

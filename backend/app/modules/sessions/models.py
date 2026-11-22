@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import DateTime, String
+from sqlalchemy import DateTime, String, UniqueConstraint
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -25,6 +25,7 @@ class SessionStatus(StrEnum):
     LINKED_TO_CASE = "linked_to_case"
     COMPLETED = "completed"
     CANCELLED_CONSENT_DECLINED = "cancelled_consent_declined"
+    REJECTED = "rejected"
     EXPIRED = "expired"
 
 
@@ -32,6 +33,9 @@ class VerificationSession(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScope
     """A session token is never stored in plaintext — only its SHA-256 hash."""
 
     __tablename__ = "verification_sessions"
+    __table_args__ = (
+        UniqueConstraint("bank_id", "client_reference", name="uq_session_bank_client_reference"),
+    )
 
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
     status: Mapped[SessionStatus] = mapped_column(
@@ -45,3 +49,5 @@ class VerificationSession(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScope
     )
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     return_url: Mapped[str | None] = mapped_column(String(2048))
+    client_reference: Mapped[str | None] = mapped_column(String(255), index=True)
+    language: Mapped[str] = mapped_column(String(8), nullable=False, default="ar")

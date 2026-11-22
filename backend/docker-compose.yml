@@ -62,6 +62,19 @@ services:
       LOGIN_LOCKOUT_SECONDS: ${LOGIN_LOCKOUT_SECONDS:-900}
       AUDIT_CHAIN_LOCK_KEY: ${AUDIT_CHAIN_LOCK_KEY:-8461320776}
       MAX_STAGE_ATTEMPTS: ${MAX_STAGE_ATTEMPTS:-3}
+      SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-900}
+      CLIENT_TOKEN_TTL_SECONDS: ${CLIENT_TOKEN_TTL_SECONDS:-600}
+      API_KEY_MAX_REQUESTS: ${API_KEY_MAX_REQUESTS:-60}
+      API_KEY_RATE_WINDOW_SECONDS: ${API_KEY_RATE_WINDOW_SECONDS:-60}
+      LAUNCH_REDEEM_MAX_FAILURES: ${LAUNCH_REDEEM_MAX_FAILURES:-10}
+      LAUNCH_REDEEM_WINDOW_SECONDS: ${LAUNCH_REDEEM_WINDOW_SECONDS:-300}
+      PERSONAL_INFO_MAX_ATTEMPTS: ${PERSONAL_INFO_MAX_ATTEMPTS:-10}
+      PERSONAL_INFO_ATTEMPT_WINDOW_SECONDS: ${PERSONAL_INFO_ATTEMPT_WINDOW_SECONDS:-300}
+      MIN_AGE_YEARS: ${MIN_AGE_YEARS:-18}
+      NATIONAL_ID_MAX_CASES: ${NATIONAL_ID_MAX_CASES:-3}
+      NATIONAL_ID_WINDOW_SECONDS: ${NATIONAL_ID_WINDOW_SECONDS:-86400}
+      SESSION_EXPIRY_SCAN_SECONDS: ${SESSION_EXPIRY_SCAN_SECONDS:-60.0}
+      CORS_ALLOWED_ORIGINS: '${CORS_ALLOWED_ORIGINS:-["http://localhost:3000"]}'
     ports:
       - "${API_PORT:-8000}:8000"
     depends_on:
@@ -76,6 +89,22 @@ services:
       context: .
       target: dev
     command: celery -A app.workers.celery:celery_app worker --loglevel=INFO --queues=default --concurrency=2
+    env_file:
+      - path: .env
+        required: false
+    environment: *app_environment
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  beat:
+    build:
+      context: .
+      target: dev
+    command: celery -A app.workers.celery:celery_app beat --loglevel=INFO
     env_file:
       - path: .env
         required: false

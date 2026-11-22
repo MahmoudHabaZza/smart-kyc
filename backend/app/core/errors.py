@@ -65,6 +65,36 @@ class ErrorCode(StrEnum):
     AUDIT_CHAIN_BROKEN = "AUDIT_CHAIN_BROKEN"
     AUDIT_APPEND_ONLY = "AUDIT_APPEND_ONLY"
 
+    # Step 4: bank app API keys, sessions, consent and personal information.
+    BANK_API_KEY_REVOKED = "BANK_API_KEY_REVOKED"
+    BANK_INACTIVE = "BANK_INACTIVE"
+    REDIRECT_URL_NOT_ALLOWED = "REDIRECT_URL_NOT_ALLOWED"
+    INVALID_LANGUAGE = "INVALID_LANGUAGE"
+    CONSENT_DECISION_CONFLICT = "CONSENT_DECISION_CONFLICT"
+    PERSONAL_INFO_CONFLICT = "PERSONAL_INFO_CONFLICT"
+    SESSION_NOT_READY = "SESSION_NOT_READY"
+
+
+class FieldErrorCode(StrEnum):
+    """Stable per-field validation codes localised by the client app."""
+
+    REQUIRED = "FIELD_REQUIRED"
+    NAME_FORMAT = "NAME_FORMAT"
+    NAME_LENGTH = "NAME_LENGTH"
+    DOB_FORMAT = "DATE_OF_BIRTH_FORMAT"
+    DOB_FUTURE = "DATE_OF_BIRTH_FUTURE"
+    DOB_UNDERAGE = "DATE_OF_BIRTH_UNDERAGE"
+    ADDRESS_LENGTH = "ADDRESS_LENGTH"
+    GENDER_FORMAT = "GENDER_FORMAT"
+    NATIONAL_ID_LENGTH = "NATIONAL_ID_LENGTH"
+    NATIONAL_ID_DIGITS = "NATIONAL_ID_DIGITS"
+    NATIONAL_ID_CENTURY = "NATIONAL_ID_CENTURY"
+    NATIONAL_ID_DATE = "NATIONAL_ID_DATE"
+    NATIONAL_ID_FUTURE_DATE = "NATIONAL_ID_FUTURE_DATE"
+    NATIONAL_ID_GOVERNORATE = "NATIONAL_ID_GOVERNORATE"
+    NATIONAL_ID_DOB_MISMATCH = "NATIONAL_ID_DOB_MISMATCH"
+    NATIONAL_ID_GENDER_MISMATCH = "NATIONAL_ID_GENDER_MISMATCH"
+
 
 class ErrorDetail(BaseModel):
     """Body of the error envelope."""
@@ -78,6 +108,13 @@ class ErrorResponse(BaseModel):
     """Top-level error envelope returned by every error path."""
 
     error: ErrorDetail
+
+
+class FieldIssue(BaseModel):
+    """One field-level validation failure (the frontend maps codes to text)."""
+
+    field: str
+    code: FieldErrorCode
 
 
 class AppError(Exception):

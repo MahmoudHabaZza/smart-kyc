@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, PlatformManaged, TimestampMixin, UUIDPrimaryKeyMixin
@@ -19,6 +19,10 @@ class Bank(Base, UUIDPrimaryKeyMixin, TimestampMixin, PlatformManaged):
     name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
     code: Mapped[str] = mapped_column(String(20), unique=True, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Strict allow-list: only exact URLs from this list may be used as a return_url.
+    allowed_redirect_urls: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    callback_url: Mapped[str | None] = mapped_column(String(2048))
+    default_language: Mapped[str] = mapped_column(String(8), nullable=False, default="ar")
 
     api_keys: Mapped[list[BankApiKey]] = relationship(
         back_populates="bank", cascade="all, delete-orphan"
