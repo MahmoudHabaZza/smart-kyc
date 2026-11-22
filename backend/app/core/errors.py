@@ -52,6 +52,13 @@ class ErrorCode(StrEnum):
     SIGNING_ERROR = "SIGNING_ERROR"
     CALLBACK_FAILED = "CALLBACK_FAILED"
 
+    # Step 2: tenancy, crypto, state machine and retries.
+    TENANT_CONTEXT_MISSING = "TENANT_CONTEXT_MISSING"
+    TENANT_ACCESS_DENIED = "TENANT_ACCESS_DENIED"
+    INVALID_STATE_TRANSITION = "INVALID_STATE_TRANSITION"
+    CRYPTO_ERROR = "CRYPTO_ERROR"
+    SCORING_CONFIG_NOT_FOUND = "SCORING_CONFIG_NOT_FOUND"
+
 
 class ErrorDetail(BaseModel):
     """Body of the error envelope."""
@@ -83,6 +90,60 @@ class AppError(Exception):
         self.message = message
         self.status_code = status_code
         self.details = details
+
+
+class DomainError(AppError):
+    """Base class for domain rule violations (always mapped to a stable code)."""
+
+    def __init__(
+        self,
+        code: ErrorCode,
+        message: str,
+        *,
+        status_code: int = 409,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(code, message, status_code=status_code, details=details)
+
+
+class MissingTenantContextError(DomainError):
+    """A tenant-scoped query/write was attempted without an active bank context."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            ErrorCode.TENANT_CONTEXT_MISSING,
+            "No bank context is active for this tenant-scoped operation.",
+            status_code=500,
+        )
+
+
+class TenantAccessDeniedError(DomainError):
+    """A row belongs to a different bank than the active context."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            ErrorCode.TENANT_ACCESS_DENIED,
+            "The requested resource belongs to another bank.",
+            status_code=403,
+        )
+
+
+class InvalidStateTransitionError(DomainError):
+    """An entity was asked to move to a status that is not allowed."""
+
+    def __init__(self, current: str, target: str) -> None:
+        super().__init__(
+            ErrorCode.INVALID_STATE_TRANSITION,
+            f"Illegal status transition: {current} -> {target}.",
+            details={"current": current, "target": target},
+        )
+
+
+class CryptographyError(DomainError):
+    """Encryption, decryption or key-ring misconfiguration failed."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(ErrorCode.CRYPTO_ERROR, message, status_code=500)
 
 
 _HTTP_ERROR_CODES: dict[int, ErrorCode] = {

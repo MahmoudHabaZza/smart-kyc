@@ -32,6 +32,7 @@ dev = [
   "pytest>=8",
   "pytest-asyncio>=0.23",
   "pytest-cov>=5",
+  "aiosqlite>=0.20",
   "ruff>=0.5",
   "mypy>=1.10",
   "pre-commit>=3.7",
@@ -66,6 +67,8 @@ known-first-party = ["app"]
 
 [tool.ruff.lint.per-file-ignores]
 "alembic/**/*.py" = ["E402"]
+# Test crypto configuration must be installed in os.environ before app imports.
+"tests/conftest.py" = ["E402"]
 
 [tool.ruff.format]
 quote-style = "double"

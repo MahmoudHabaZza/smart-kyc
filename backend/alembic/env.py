@@ -11,10 +11,8 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.core.config import get_settings
+from app.db import models as _models  # noqa: F401  # registers all tables in Base.metadata
 from app.db.base import Base
-
-# Import model modules here (after they are added in Step 2) so autogenerate
-# sees every table: e.g. `from app.modules.banks import models as _banks_models`.
 
 config = context.config
 if config.config_file_name is not None:

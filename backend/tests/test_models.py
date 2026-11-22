@@ -1,0 +1,70 @@
+"""Structural guarantees: UUID PKs, UTC timestamps and tenancy markers."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+from sqlalchemy import Uuid
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import Mapper
+
+import app.db.models as _all_models  # noqa: F401  # register every table
+from app.db.base import Base, PlatformManaged
+from app.db.tenancy import TenantScoped, platform_scope
+
+EXPECTED_TENANT_TABLES = {
+    "verification_sessions",
+    "consents",
+    "verification_cases",
+    "case_stage_attempts",
+    "stage_results",
+    "documents",
+    "decisions",
+    "scoring_configs",
+}
+
+EXPECTED_PLATFORM_TABLES = {"banks", "bank_api_keys", "users"}
+
+
+def test_every_table_has_uuid_pk_and_utc_timestamps() -> None:
+    for mapper in Base.registry.mappers:
+        mapped: Mapper[object] = mapper
+        columns = {column.key: column for column in mapped.columns}
+        assert "id" in columns
+        assert isinstance(columns["id"].type, Uuid)
+        for timestamp in ("created_at", "updated_at"):
+            assert timestamp in columns
+            assert columns[timestamp].type.timezone is True
+
+
+def test_tenancy_markers_match_the_expected_table_sets() -> None:
+    tenant_tables = {
+        mapper.local_table.name
+        for mapper in Base.registry.mappers
+        if issubclass(mapper.class_, TenantScoped)
+    }
+    platform_tables = {
+        mapper.local_table.name
+        for mapper in Base.registry.mappers
+        if issubclass(mapper.class_, PlatformManaged)
+    }
+
+    assert tenant_tables == EXPECTED_TENANT_TABLES
+    assert platform_tables == EXPECTED_PLATFORM_TABLES
+    assert tenant_tables.isdisjoint(platform_tables)
+
+
+async def test_uuid_primary_key_default_generates_uuid4(
+    session_factory: async_sessionmaker[AsyncSession], seeded: dict[str, Any]
+) -> None:
+    from app.modules.banks.models import Bank
+
+    async with session_factory() as session:
+        with platform_scope():
+            bank = Bank(name="Default Check", code="DEF")
+            session.add(bank)
+            await session.flush()
+
+    assert isinstance(bank.id, uuid.UUID)
+    assert bank.id.version == 4

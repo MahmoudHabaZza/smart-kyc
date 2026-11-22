@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import get_settings
+from app.db import tenancy as _tenancy  # noqa: F401  # registers the ORM tenant guards
 
 settings = get_settings()
 

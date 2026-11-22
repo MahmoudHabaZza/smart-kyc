@@ -12,8 +12,12 @@ from typing import Literal
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-_PLACEHOLDER_SECRET_PREFIX = "change-me"
-_PLACEHOLDER_SECRET_DEV = "dev-only-insecure-secret"
+_PLACEHOLDER_PREFIXES = (
+    "change-me",
+    "dev-only-insecure-secret",
+    "dev-only-encryption",
+    "dev-only-blind",
+)
 
 
 class Settings(BaseSettings):
@@ -49,6 +53,20 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     jwt_access_token_ttl_seconds: int = Field(default=900, gt=0)
 
+    # PII encryption. Each value is an arbitrary secret string; a 32-byte AES
+    # key is derived with SHA-256. The version embedded in every ciphertext
+    # selects the key used for decryption, so keys can be rotated safely:
+    # add the new key to the map, switch the active version, keep old keys.
+    encryption_keys: dict[str, str] = Field(
+        default_factory=lambda: {"v1": "dev-only-encryption-key-change-me"}
+    )
+    encryption_active_key_version: str = "v1"
+    # Independent key for keyed-HMAC blind indexes (lookup without decryption).
+    blind_index_key: str = "dev-only-blind-index-key-change-me"
+
+    # Retry policy (Decision 3: max 3 attempts per stage).
+    max_stage_attempts: int = Field(default=3, gt=0)
+
     @field_validator("log_level")
     @classmethod
     def normalize_log_level(cls, value: str) -> str:
@@ -56,14 +74,19 @@ class Settings(BaseSettings):
         return value.upper()
 
     @model_validator(mode="after")
-    def require_real_secret_in_production(self) -> Settings:
-        """Fail fast if obvious placeholder secrets reach a deployed environment."""
-        if self.environment in {"staging", "production"} and (
-            self.jwt_secret_key.startswith(_PLACEHOLDER_SECRET_PREFIX)
-            or self.jwt_secret_key.startswith(_PLACEHOLDER_SECRET_DEV)
-        ):
-            msg = "JWT_SECRET_KEY must be replaced before deploying to staging/production."
+    def validate_crypto_settings(self) -> Settings:
+        """Reject incomplete key rings and obvious placeholders in deployments."""
+        if not self.encryption_keys:
+            msg = "ENCRYPTION_KEYS must contain at least one key version."
             raise ValueError(msg)
+        if self.encryption_active_key_version not in self.encryption_keys:
+            msg = "ENCRYPTION_ACTIVE_KEY_VERSION is missing from ENCRYPTION_KEYS."
+            raise ValueError(msg)
+        if self.environment in {"staging", "production"}:
+            secrets = [*self.encryption_keys.values(), self.blind_index_key, self.jwt_secret_key]
+            if any(secret.startswith(_PLACEHOLDER_PREFIXES) for secret in secrets):
+                msg = "Replace all placeholder secrets before deploying to staging/production."
+                raise ValueError(msg)
         return self
 
 

@@ -1,0 +1,138 @@
+"""Verification cases, retry counters, stage-result history and document metadata."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from enum import StrEnum
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    UniqueConstraint,
+)
+from sqlalchemy import (
+    Enum as SAEnum,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.enums import (
+    AIStatus,
+    DocumentKind,
+    Gender,
+    RetryStage,
+    StageType,
+    enum_db_values,
+)
+from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from app.db.tenancy import TenantScoped
+from app.db.types import EncryptedJSON, EncryptedString
+
+
+class CaseStatus(StrEnum):
+    """Explicit case lifecycle; see ``docs/status-mapping.md``."""
+
+    CREATED = "created"
+    READY_FOR_ID_VERIFICATION = "ready_for_id_verification"
+    RESUBMISSION_REQUIRED = "resubmission_required"
+    ID_VERIFICATION_PASSED = "id_verification_passed"
+    BIOMETRIC_VERIFICATION_PASSED = "biometric_verification_passed"
+    AUTOMATED_VERIFICATION_IN_PROGRESS = "automated_verification_in_progress"
+    PENDING_MANUAL_REVIEW = "pending_manual_review"
+    VERIFIED = "verified"
+    REJECTED = "rejected"
+
+
+class VerificationCase(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
+    """One client verification attempt with encrypted PII."""
+
+    __tablename__ = "verification_cases"
+
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("verification_sessions.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    status: Mapped[CaseStatus] = mapped_column(
+        SAEnum(CaseStatus, values_callable=enum_db_values, name="case_status"),
+        default=CaseStatus.CREATED,
+        nullable=False,
+        index=True,
+    )
+
+    # Encrypted PII at rest (Decision 15).
+    full_name: Mapped[str] = mapped_column(EncryptedString, nullable=False)
+    date_of_birth: Mapped[str] = mapped_column(EncryptedString, nullable=False)  # ISO date
+    address: Mapped[str] = mapped_column(EncryptedString, nullable=False)
+    national_id: Mapped[str] = mapped_column(EncryptedString, nullable=False)
+    national_id_blind_index: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    gender: Mapped[Gender] = mapped_column(
+        SAEnum(Gender, values_callable=enum_db_values, name="gender"), nullable=False
+    )
+    ocr_data: Mapped[dict[str, Any] | None] = mapped_column(EncryptedJSON)
+
+    # Abuse prevention: total attempts for this national ID across cases.
+    national_id_attempt_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class CaseStageAttempt(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
+    """One retry counter per (case, stage), independent of other stages."""
+
+    __tablename__ = "case_stage_attempts"
+    __table_args__ = (UniqueConstraint("case_id", "stage", name="uq_case_stage_attempt"),)
+
+    case_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("verification_cases.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    stage: Mapped[RetryStage] = mapped_column(
+        SAEnum(RetryStage, values_callable=enum_db_values, name="retry_stage"), nullable=False
+    )
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_failure_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class StageResult(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
+    """Immutable history entry for one AI/service stage on one attempt."""
+
+    __tablename__ = "stage_results"
+    __table_args__ = (
+        CheckConstraint("score >= 0 AND score <= 1", name="ck_stage_result_score_range"),
+    )
+
+    case_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("verification_cases.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    stage: Mapped[StageType] = mapped_column(
+        SAEnum(StageType, values_callable=enum_db_values, name="stage_type"),
+        nullable=False,
+        index=True,
+    )
+    score: Mapped[float] = mapped_column(Float, nullable=False)
+    status: Mapped[AIStatus] = mapped_column(
+        SAEnum(AIStatus, values_callable=enum_db_values, name="ai_status"), nullable=False
+    )
+    indicators: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    attempt_number: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class Document(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
+    """Metadata for an encrypted document; file bytes are handled in Step 5."""
+
+    __tablename__ = "documents"
+
+    case_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("verification_cases.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[DocumentKind] = mapped_column(
+        SAEnum(DocumentKind, values_callable=enum_db_values, name="document_kind"), nullable=False
+    )
+    storage_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    checksum_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    is_encrypted: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

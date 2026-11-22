@@ -36,6 +36,9 @@ services:
       context: .
       target: dev
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log
+    env_file:
+      - path: .env
+        required: false
     environment: &app_environment
       APP_NAME: ${APP_NAME:-Smart e-KYC Platform}
       ENVIRONMENT: ${ENVIRONMENT:-development}
@@ -49,6 +52,7 @@ services:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-insecure-secret-change-me}
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       JWT_ACCESS_TOKEN_TTL_SECONDS: ${JWT_ACCESS_TOKEN_TTL_SECONDS:-900}
+      MAX_STAGE_ATTEMPTS: ${MAX_STAGE_ATTEMPTS:-3}
     ports:
       - "${API_PORT:-8000}:8000"
     depends_on:
@@ -63,6 +67,9 @@ services:
       context: .
       target: dev
     command: celery -A app.workers.celery:celery_app worker --loglevel=INFO --queues=default --concurrency=2
+    env_file:
+      - path: .env
+        required: false
     environment: *app_environment
     depends_on:
       postgres:

@@ -1,0 +1,19 @@
+"""Import every ORM model so ``Base.metadata`` is complete for Alembic.
+
+Add new model modules here (or in alembic/env.py) when introducing a table.
+"""
+
+from __future__ import annotations
+
+from app.modules.auth.models import User  # noqa: F401
+from app.modules.banks.models import Bank, BankApiKey  # noqa: F401
+from app.modules.cases.models import (  # noqa: F401
+    CaseStageAttempt,
+    Document,
+    StageResult,
+    VerificationCase,
+)
+from app.modules.consent.models import Consent  # noqa: F401
+from app.modules.decisions.models import Decision  # noqa: F401
+from app.modules.scoring.models import ScoringConfig  # noqa: F401
+from app.modules.sessions.models import VerificationSession  # noqa: F401
