@@ -2,7 +2,7 @@
 
 AI-powered remote identity verification for banks (Egyptian national ID).
 This repository is developed **one step per commit**; the current state is
-**Step 1: project scaffolding**.
+**Step 3: authentication, RBAC and a tamper-evident audit log**.
 
 ## What exists today
 
@@ -10,11 +10,22 @@ This repository is developed **one step per commit**; the current state is
   (`{"error": {"code", "message", "details"}}`).
 - `GET /health` — probes PostgreSQL and Redis; returns `200` when healthy and
   `503` with code `SERVICE_UNAVAILABLE` when either dependency is down.
-- SQLAlchemy 2.0 async engine/session factory and Alembic configuration
-  (no domain tables yet — they arrive in Step 2).
-- Celery app + two smoke-test tasks (`add`, `ping`).
+- SQLAlchemy 2.0 async engine/session factory, Alembic migrations and the full
+  tenant-scoped encrypted schema from Step 2.
+- Central multi-tenancy guards: tenant-scoped queries fail closed without a
+  bank context; platform tables are explicitly marked `PlatformManaged`.
+- Celery app with smoke-test tasks and a tenant-safe `process_case` template
+  that requires explicit `bank_id`/`case_id`.
+- JWT login with Argon2 password hashing, Redis-backed per-IP/per-email
+  lockout, `get_current_user`, `require_roles(...)` and `GET /auth/me`.
+- Append-only `audit_logs` with a monotonic sequence, dedicated-key HMAC hash
+  chain, database triggers, PII sanitizer, read endpoints and a verification
+  CLI.
 - Docker Compose stack: `api`, `worker`, `postgres`, `redis`.
 - pytest, ruff, mypy and pre-commit configuration.
+
+Bank-app API-key authentication is intentionally deferred to **Step 4** with
+sessions.
 
 ## Layout
 
@@ -25,15 +36,18 @@ keeps migration tooling out of the importable application package.
 ```text
 backend/
   app/
-    main.py             ASGI app, lifespan, routers
-    core/               config, logging, errors, deps, health
-    db/                 base, session (models + migrations in Step 2)
-    modules/            banks, sessions, cases, review, ... (empty placeholders)
-    ai/                 provider interfaces + mocks (Step 6)
-    workers/            Celery app and tasks
-    storage/            encrypted storage abstraction (Step 5)
-  alembic/              migration environment and versions
-  docs/status-mapping.md
+    main.py               ASGI app, lifespan, routers
+    core/                 config, logging, errors, deps, health
+    db/                   base, tenancy, session, models registry
+    modules/
+      audit/              append-only hash-chained audit log
+      auth/               users, JWT login, RBAC, bootstrap CLI
+      banks/ sessions/ cases/ review/ ... domain modules
+    ai/                   provider interfaces + mocks (Step 6)
+    workers/              Celery app and tasks
+    storage/              encrypted storage abstraction (Step 5)
+  alembic/                migration environment and versions
+  docs/                   status-mapping.md, data-ownership.md
   tests/
   Dockerfile, docker-compose.yml, pyproject.toml, .env.example
 ```
@@ -45,27 +59,32 @@ backend/
 
 ## Run with Docker (recommended)
 
+The security keys have **no defaults in application code**. Copy the example
+environment file and replace the placeholder values before starting the stack:
+
 ```bash
 cd backend
-cp .env.example .env        # optional: override dev defaults
+cp .env.example .env        # set real secrets (at least outside development)
 docker compose up -d --build
 curl http://localhost:8000/health
 docker compose logs -f api worker
 docker compose down         # add -v to erase dev data
 ```
 
-The Compose file works without a `.env` file by using development defaults;
-copying `.env.example` lets you change ports/passwords. Never commit `.env`.
+`docker compose` fails fast with a clear message if any required key is
+missing. Never commit `.env`.
 
-Run the tests and tooling inside the API container:
+Apply migrations and bootstrap the first platform admin:
 
 ```bash
-docker compose exec api pytest
-docker compose exec api ruff check app tests
-docker compose exec api ruff format --check app tests
-docker compose exec api mypy app
 docker compose exec api alembic upgrade head
+docker compose exec -e BOOTSTRAP_ADMIN_PASSWORD='a-strong-password' api \
+  python -m app.modules.auth.bootstrap_admin \
+  --email admin@example.com --full-name "Platform Admin"
 ```
+
+The bootstrap command has **no default password** and refuses to create a
+second platform admin.
 
 ## Run locally (without Docker)
 
@@ -77,17 +96,91 @@ python -m venv .venv
 # Windows: .venv\Scripts\activate    |    macOS/Linux: source .venv/bin/activate
 python -m pip install -e ".[dev]"
 cp .env.example .env        # set DATABASE_URL/REDIS_URL to localhost values
+alembic upgrade head
 uvicorn app.main:app --reload
 ```
 
-In another shell:
+Set `BOOTSTRAP_ADMIN_PASSWORD` in your shell and run
+`python -m app.modules.auth.bootstrap_admin --email ... --full-name ...` to
+create the first admin.
+
+## Tests and static checks
 
 ```bash
-pytest
-ruff check app tests && ruff format --check app tests
-mypy app
-pre-commit install && pre-commit run --all-files
+python -m pytest -q
+python -m ruff check app tests alembic
+python -m ruff format --check app tests alembic
+python -m mypy app
 ```
+
+## Authentication and RBAC
+
+`POST /auth/login` accepts `{"email", "password"}` and returns a short-lived
+bearer token (`JWT_ACCESS_TOKEN_TTL_SECONDS`, default 900 seconds). Passwords
+are stored as Argon2id hashes; refresh tokens are deliberately deferred.
+
+- Failed logins return the generic `AUTH_INVALID_CREDENTIALS` error so an
+  attacker cannot tell whether the email exists.
+- Redis counters are keyed by both IP and a hash of the email. After
+  `LOGIN_MAX_FAILURES` failures, both are locked out for
+  `LOGIN_LOCKOUT_SECONDS`.
+- `GET /auth/me` returns DB-sourced identity. The JWT `role`/`bank_id` claims
+  are informational only: RBAC and tenant context always come from the user
+  row (and the bank row is checked for suspension).
+- Inactive users and users of suspended banks are rejected with
+  `AUTH_ACCOUNT_INACTIVE`.
+
+### Roles and permissions
+
+| Role | Permissions today | Future steps |
+| --- | --- | --- |
+| `platform_admin` | `/auth/me`, all `/audit/*` reads and verification, user management services | Bank provisioning, scoring configuration, all admin APIs |
+| `bank_reviewer` | `/auth/me`, tenant context from their bank | Tenant-scoped case review and manual decisions (Steps 11–12) |
+| `auditor` | `/auth/me`, all `/audit/*` reads and verification (read-only) | Read-only case evidence exports |
+
+Reviewers receive `403 FORBIDDEN` on both audit endpoints.
+
+## Audit log
+
+`audit_logs` stores: `id`, `sequence_number`, `actor_type`, `actor_id`,
+`bank_id` (nullable attribute, not a tenant filter), `action`, `target_type`,
+`target_id`, `metadata`, `ip`, `user_agent`, `created_at`, `prev_hash`, `hash`.
+
+- `hash = HMAC-SHA256(AUDIT_HMAC_KEY, canonical_entry + prev_hash)`. The key is
+  dedicated and distinct from encryption/blind-index keys; there is no default.
+- Appends are serialised by a PostgreSQL advisory lock plus a locked singleton
+  chain-head row. SQLite tests additionally use an in-process mutex.
+- PostgreSQL triggers block `UPDATE` and `DELETE` on `audit_logs`; the service
+  is the only append path.
+- `app.modules.audit.record(...)` (alias `record_audit`) is the reusable
+  service; `record_request(...)` is the HTTP helper that fills IP/user-agent.
+- The sanitizer redacts PII-like keys and values (names, national IDs, emails,
+  phone numbers, addresses, document images, raw OCR) from `metadata`. Store
+  IDs and reason codes only.
+- `GET /audit/logs` supports filters `action`, `actor`, `target`, `bank_id`,
+  `from`, `to`, plus `limit`/`offset` pagination.
+- `GET /audit/verify` returns
+  `{valid, entries_checked, first_broken_sequence, reason}`.
+- `python -m app.modules.audit.verify_chain` prints the same result and exits
+  non-zero when tampering is detected.
+
+Implemented actions: `auth.login.success`, `auth.login.failure`,
+`auth.lockout`, `user.created`, `user.updated`, `user.suspended`.
+
+Actions planned for later steps (documented now so we do not invent ad-hoc
+strings): `session.created`, `session.consumed`, `consent.granted`,
+`consent.revoked`, `document.uploaded`, `document.replaced`,
+`ai.stage.started`, `ai.stage.completed`, `ai.stage.failed`,
+`decision.issued`, `manual_review.opened`, `manual_review.submitted`,
+`callback.sent`, `callback.failed`, `bank_api_key.created`,
+`bank_api_key.revoked`.
+
+## Data ownership
+
+See `docs/data-ownership.md`. Tenant-owned tables carry a mandatory `bank_id`;
+banks, users, API keys and the audit tables are platform-managed. The future
+mock government registry and blacklist datasets will also be
+platform-managed reference data.
 
 ## API errors
 
@@ -101,9 +194,9 @@ Codes are defined once in `app/core/errors.py` (`ErrorCode`).
 
 ## Roadmap
 
-1. **Step 1 (current)** — scaffolding, health check, tooling.
-2. DB models, migrations, multi-tenancy base and status mapping.
-3. Auth, RBAC and hash-chained audit log.
+1. Step 1 — scaffolding, health check, tooling.
+2. Step 2 — DB models, migrations, multi-tenancy base and status mapping.
+3. **Step 3 (current)** — auth, RBAC and hash-chained audit log.
 4. Bank sessions, consent, personal info and national ID validator.
 5. Encrypted storage, ID upload and file validation.
 6. AI interfaces, mock providers and Celery pipeline.

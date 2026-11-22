@@ -59,6 +59,12 @@ class ErrorCode(StrEnum):
     CRYPTO_ERROR = "CRYPTO_ERROR"
     SCORING_CONFIG_NOT_FOUND = "SCORING_CONFIG_NOT_FOUND"
 
+    # Step 3: authentication, RBAC and audit log.
+    AUTH_INVALID_CREDENTIALS = "AUTH_INVALID_CREDENTIALS"
+    AUTH_ACCOUNT_INACTIVE = "AUTH_ACCOUNT_INACTIVE"
+    AUDIT_CHAIN_BROKEN = "AUDIT_CHAIN_BROKEN"
+    AUDIT_APPEND_ONLY = "AUDIT_APPEND_ONLY"
+
 
 class ErrorDetail(BaseModel):
     """Body of the error envelope."""
@@ -144,6 +150,18 @@ class CryptographyError(DomainError):
 
     def __init__(self, message: str) -> None:
         super().__init__(ErrorCode.CRYPTO_ERROR, message, status_code=500)
+
+
+class AuditChainError(DomainError):
+    """The append-only audit hash chain failed verification."""
+
+    def __init__(self, first_broken_sequence: int, reason: str) -> None:
+        super().__init__(
+            ErrorCode.AUDIT_CHAIN_BROKEN,
+            f"Audit chain is broken at sequence {first_broken_sequence}: {reason}.",
+            status_code=409,
+            details={"first_broken_sequence": first_broken_sequence, "reason": reason},
+        )
 
 
 _HTTP_ERROR_CODES: dict[int, ErrorCode] = {

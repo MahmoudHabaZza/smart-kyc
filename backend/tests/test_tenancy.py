@@ -181,7 +181,10 @@ async def test_platform_tables_are_not_tenant_filtered(
             users = (await session.execute(select(User))).scalars().all()
 
     assert len(banks) == 2
-    assert len(users) == 2
+    # Platform users from every role remain visible regardless of the tenant
+    # scope; the two bank reviewers must both be present.
+    user_ids = {user.id for user in users}
+    assert {cross_bank_data["reviewer_a"], cross_bank_data["reviewer_b"]} <= user_ids
 
 
 async def test_explicit_platform_scope_can_read_all_tenants(

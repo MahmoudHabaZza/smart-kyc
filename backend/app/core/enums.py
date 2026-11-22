@@ -86,3 +86,22 @@ class DecisionSource(StrEnum):
 
     AUTOMATED = "automated"
     REVIEWER = "reviewer"
+
+
+class AuditActorType(StrEnum):
+    """Who performed an audited action."""
+
+    USER = "user"
+    BANK_APP = "bank_app"
+    SYSTEM = "system"
+
+
+class AuditAction(StrEnum):
+    """Implemented audit actions (future actions are listed in the README)."""
+
+    LOGIN_SUCCESS = "auth.login.success"
+    LOGIN_FAILURE = "auth.login.failure"
+    LOCKOUT = "auth.lockout"
+    USER_CREATED = "user.created"
+    USER_UPDATED = "user.updated"
+    USER_SUSPENDED = "user.suspended"

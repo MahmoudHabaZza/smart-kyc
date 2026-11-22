@@ -24,7 +24,13 @@ EXPECTED_TENANT_TABLES = {
     "scoring_configs",
 }
 
-EXPECTED_PLATFORM_TABLES = {"banks", "bank_api_keys", "users"}
+EXPECTED_PLATFORM_TABLES = {
+    "banks",
+    "bank_api_keys",
+    "users",
+    "audit_logs",
+    "audit_chain_head",
+}
 
 
 def test_every_table_has_uuid_pk_and_utc_timestamps() -> None:

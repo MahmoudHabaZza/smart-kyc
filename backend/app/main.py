@@ -15,6 +15,8 @@ from app.core.errors import register_exception_handlers
 from app.core.health import router as health_router
 from app.core.logging import configure_logging, get_logger
 from app.db.session import engine
+from app.modules.audit.router import router as audit_router
+from app.modules.auth.router import router as auth_router
 
 settings = get_settings()
 log = get_logger(__name__)
@@ -45,3 +47,5 @@ app = FastAPI(
 
 register_exception_handlers(app)
 app.include_router(health_router)
+app.include_router(auth_router)
+app.include_router(audit_router)

@@ -5,6 +5,7 @@ Add new model modules here (or in alembic/env.py) when introducing a table.
 
 from __future__ import annotations
 
+from app.modules.audit.models import AuditChainHead, AuditLog  # noqa: F401
 from app.modules.auth.models import User  # noqa: F401
 from app.modules.banks.models import Bank, BankApiKey  # noqa: F401
 from app.modules.cases.models import (  # noqa: F401

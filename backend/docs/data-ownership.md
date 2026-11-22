@@ -31,6 +31,7 @@ and opt out of the automatic `bank_id` filter (`PlatformManaged` marker).
 - `bank_api_keys`
 - `users`
 - `audit_logs` (`bank_id` is an optional nullable attribute, not a filter)
+- `audit_chain_head` (singleton hash-chain head used to serialise appends)
 
 ### Future mock services (Step 9)
 

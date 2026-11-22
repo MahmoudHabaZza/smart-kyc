@@ -17,6 +17,7 @@ _PLACEHOLDER_PREFIXES = (
     "dev-only-insecure-secret",
     "dev-only-encryption",
     "dev-only-blind",
+    "dev-only-audit",
 )
 
 
@@ -68,6 +69,17 @@ class Settings(BaseSettings):
     # Retry policy (Decision 3: max 3 attempts per stage).
     max_stage_attempts: int = Field(default=3, gt=0)
 
+    # Login throttling (per IP and per email, enforced in Redis).
+    login_max_failures: int = Field(default=5, gt=0)
+    login_failure_window_seconds: int = Field(default=300, gt=0)
+    login_lockout_seconds: int = Field(default=900, gt=0)
+
+    # Tamper-evident audit log. Dedicated HMAC key, no default in code.
+    audit_hmac_key: str = Field(min_length=1)
+    # Arbitrary fixed key for the PostgreSQL advisory lock that serialises
+    # chain appends (only the number matters, and it must be stable).
+    audit_chain_lock_key: int = 8_461_320_776
+
     @field_validator("log_level")
     @classmethod
     def normalize_log_level(cls, value: str) -> str:
@@ -86,8 +98,16 @@ class Settings(BaseSettings):
         if self.blind_index_key in self.encryption_keys.values():
             msg = "BLIND_INDEX_KEY must be distinct from every PII encryption key."
             raise ValueError(msg)
+        if self.audit_hmac_key in {*self.encryption_keys.values(), self.blind_index_key}:
+            msg = "AUDIT_HMAC_KEY must be distinct from the PII and blind-index keys."
+            raise ValueError(msg)
         if self.environment in {"staging", "production"}:
-            secrets = [*self.encryption_keys.values(), self.blind_index_key, self.jwt_secret_key]
+            secrets = [
+                *self.encryption_keys.values(),
+                self.blind_index_key,
+                self.audit_hmac_key,
+                self.jwt_secret_key,
+            ]
             if any(secret.startswith(_PLACEHOLDER_PREFIXES) for secret in secrets):
                 msg = "Replace all placeholder secrets before deploying to staging/production."
                 raise ValueError(msg)

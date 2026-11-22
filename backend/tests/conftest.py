@@ -2,8 +2,9 @@
 
 Test crypto keys are installed *before* importing application modules because
 ``Settings`` is cached at import time. Repository tests use an in-memory
-SQLite database; the API tests stub the infrastructure probes, so neither
-suite needs a live PostgreSQL/Redis instance.
+SQLite database (with the append-only audit triggers installed); API tests
+override the DB and Redis dependencies so neither suite needs a live
+PostgreSQL/Redis instance.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ os.environ.setdefault(
 )
 os.environ.setdefault("ENCRYPTION_ACTIVE_KEY_VERSION", "v1")
 os.environ.setdefault("BLIND_INDEX_KEY", "test-blind-index-key")
+os.environ.setdefault("AUDIT_HMAC_KEY", "test-audit-hmac-key")
 
 import pytest
 from fastapi.testclient import TestClient
@@ -32,13 +34,60 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import StaticPool
 
 import app.db.models as _all_models  # noqa: F401  # register every table with Base.metadata
+from app.core.deps import get_redis
 from app.core.enums import UserRole
 from app.core.health import ComponentHealth, ComponentStatus, database_health, redis_health
 from app.db.base import Base
+from app.db.session import get_db_session
 from app.db.tenancy import platform_scope
 from app.main import app
+from app.modules.audit.schema import SQLITE_AUDIT_TRIGGERS
 from app.modules.auth.models import User
+from app.modules.auth.security import hash_password
 from app.modules.banks.service import create_bank
+
+TEST_PASSWORD = "Testing123!"
+_TEST_PASSWORD_HASH = hash_password(TEST_PASSWORD)
+
+
+class FakeRedis:
+    """Minimal in-memory Redis double for the login rate limiter."""
+
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+        self.expiries: dict[str, int] = {}
+
+    async def incr(self, key: str) -> int:
+        value = int(self.values.get(key, "0")) + 1
+        self.values[key] = str(value)
+        return value
+
+    async def expire(self, key: str, seconds: int) -> bool:
+        self.expiries[key] = seconds
+        return True
+
+    async def get(self, key: str) -> str | None:
+        return self.values.get(key)
+
+    async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+        self.values[key] = value
+        if ex is not None:
+            self.expiries[key] = ex
+        return True
+
+    async def delete(self, *keys: str) -> int:
+        removed = 0
+        for key in keys:
+            if self.values.pop(key, None) is not None:
+                removed += 1
+            self.expiries.pop(key, None)
+        return removed
+
+
+@pytest.fixture
+def fake_redis() -> FakeRedis:
+    """A fresh rate-limiter Redis double for one test."""
+    return FakeRedis()
 
 
 @pytest.fixture
@@ -68,8 +117,29 @@ def client(
 
 
 @pytest.fixture
+def api_client(
+    client: TestClient,
+    session_factory: async_sessionmaker[AsyncSession],
+    fake_redis: FakeRedis,
+) -> Iterator[TestClient]:
+    """API client wired to the test database and the in-memory Redis double."""
+
+    async def override_db_session() -> AsyncIterator[AsyncSession]:
+        async with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db_session] = override_db_session
+    app.dependency_overrides[get_redis] = lambda: fake_redis
+    try:
+        yield client
+    finally:
+        app.dependency_overrides.pop(get_db_session, None)
+        app.dependency_overrides.pop(get_redis, None)
+
+
+@pytest.fixture
 async def db_engine() -> AsyncIterator[AsyncEngine]:
-    """Fresh in-memory database with the full schema for one test."""
+    """Fresh in-memory database with the full schema and audit triggers."""
     engine = create_async_engine(
         "sqlite+aiosqlite:///:memory:",
         poolclass=StaticPool,
@@ -77,6 +147,8 @@ async def db_engine() -> AsyncIterator[AsyncEngine]:
     )
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
+        for statement in SQLITE_AUDIT_TRIGGERS:
+            await connection.exec_driver_sql(statement)
     try:
         yield engine
     finally:
@@ -91,30 +163,82 @@ def session_factory(db_engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
 
 @pytest.fixture
 async def seeded(session_factory: async_sessionmaker[AsyncSession]) -> dict[str, Any]:
-    """Two banks, a reviewer in each, and their default scoring configs."""
+    """Two banks, platform staff and bank reviewers with real password hashes."""
     async with session_factory() as session:
         with platform_scope():
             bank_a = await create_bank(session, name="Bank A", code="BKA")
             bank_b = await create_bank(session, name="Bank B", code="BKB")
+
+            admin = User(
+                bank_id=None,
+                email="admin@example.com",
+                full_name="Platform Admin",
+                password_hash=_TEST_PASSWORD_HASH,
+                role=UserRole.PLATFORM_ADMIN,
+            )
+            auditor = User(
+                bank_id=None,
+                email="auditor@example.com",
+                full_name="Platform Auditor",
+                password_hash=_TEST_PASSWORD_HASH,
+                role=UserRole.AUDITOR,
+            )
             reviewer_a = User(
                 bank_id=bank_a.id,
                 email="reviewer.a@example.com",
                 full_name="Reviewer A",
-                password_hash="hashed",
+                password_hash=_TEST_PASSWORD_HASH,
                 role=UserRole.BANK_REVIEWER,
             )
             reviewer_b = User(
                 bank_id=bank_b.id,
                 email="reviewer.b@example.com",
                 full_name="Reviewer B",
-                password_hash="hashed",
+                password_hash=_TEST_PASSWORD_HASH,
                 role=UserRole.BANK_REVIEWER,
             )
-            session.add_all([reviewer_a, reviewer_b])
+            suspended_user = User(
+                bank_id=bank_a.id,
+                email="suspended@example.com",
+                full_name="Suspended User",
+                password_hash=_TEST_PASSWORD_HASH,
+                role=UserRole.BANK_REVIEWER,
+                is_active=False,
+            )
+            session.add_all([admin, auditor, reviewer_a, reviewer_b, suspended_user])
             await session.commit()
+
     return {
+        "password": TEST_PASSWORD,
         "bank_a": bank_a.id,
         "bank_b": bank_b.id,
+        "admin": admin.id,
+        "admin_email": admin.email,
+        "auditor": auditor.id,
+        "auditor_email": auditor.email,
         "reviewer_a": reviewer_a.id,
+        "reviewer_a_email": reviewer_a.email,
         "reviewer_b": reviewer_b.id,
+        "suspended_user": suspended_user.id,
+        "suspended_user_email": suspended_user.email,
     }
+
+
+@pytest.fixture
+async def suspended_bank_context(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> dict[str, Any]:
+    """A suspended bank and one reviewer, isolated from the general fixture."""
+    async with session_factory() as session:
+        with platform_scope():
+            bank = await create_bank(session, name="Suspended Bank", code="SUS", is_active=False)
+            user = User(
+                bank_id=bank.id,
+                email="suspended.bank@example.com",
+                full_name="Suspended Bank User",
+                password_hash=_TEST_PASSWORD_HASH,
+                role=UserRole.BANK_REVIEWER,
+            )
+            session.add(user)
+            await session.commit()
+    return {"bank": bank.id, "user": user.id, "email": user.email}
