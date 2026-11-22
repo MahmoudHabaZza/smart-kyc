@@ -8,6 +8,8 @@ The version is authenticated as additional data, so a payload cannot be
 relabelled with a different key version. Keys are derived with SHA-256 from
 the configured secrets; the active version is used for writes and the
 embedded version selects the key for reads, enabling zero-downtime rotation.
+Blind indexes (including the national ID) use BLIND_INDEX_KEY, an independent
+HMAC key; no separate national-ID key setting exists.
 """
 
 from __future__ import annotations
@@ -42,7 +44,7 @@ def _key_ring() -> dict[str, bytes]:
 
 @lru_cache(maxsize=1)
 def _blind_index_key() -> bytes:
-    """Derive the independent HMAC key used for blind indexes."""
+    """Derive BLIND_INDEX_KEY, the national-ID HMAC key used for blind indexes."""
     return hashlib.sha256(get_settings().blind_index_key.encode("utf-8")).digest()
 
 

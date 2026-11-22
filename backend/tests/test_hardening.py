@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import subprocess
+import sys
+import tempfile
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -23,6 +28,64 @@ from app.modules.cases.service import case_tenant_scope
 from app.modules.cases.state_machine import transition_case
 from app.modules.sessions.models import SessionStatus, VerificationSession
 from app.modules.sessions.service import consume_session_token
+
+_BACKEND_ROOT = Path(__file__).resolve().parents[1]
+
+# Synthetic values only: they satisfy the deployment validator so each test can
+# remove or corrupt exactly one key and prove startup would be refused.
+_DEPLOYMENT_SECRETS: dict[str, str] = {
+    "ENVIRONMENT": "staging",
+    "ENCRYPTION_KEYS": '{"v1":"deployment-encryption-key"}',
+    "ENCRYPTION_ACTIVE_KEY_VERSION": "v1",
+    "BLIND_INDEX_KEY": "deployment-blind-index-key",
+    "AUDIT_HMAC_KEY": "deployment-audit-hmac-key",
+    "JWT_SECRET_KEY": "deployment-jwt-secret",
+    "CORS_ALLOWED_ORIGINS": '["https://app.example.com"]',
+}
+
+
+def _deployment_settings_env(
+    monkeypatch: pytest.MonkeyPatch,
+    environment: str,
+    **overrides: str | None,
+) -> None:
+    """Install valid deployment settings, then apply the case under test."""
+    values: dict[str, str | None] = {
+        **_DEPLOYMENT_SECRETS,
+        "ENVIRONMENT": environment,
+        **overrides,
+    }
+    for name, value in values.items():
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+
+
+def _import_app_in_clean_process(**overrides: str | None) -> subprocess.CompletedProcess[str]:
+    """Import ``app.main`` (the startup path) with synthetic deployment secrets."""
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in {*_DEPLOYMENT_SECRETS, "PYTHONPATH"}
+    }
+    env.update(_DEPLOYMENT_SECRETS)
+    for name, value in overrides.items():
+        if value is None:
+            env.pop(name, None)
+        else:
+            env[name] = value
+    env["PYTHONPATH"] = str(_BACKEND_ROOT)
+    # A temp cwd guarantees no local .env can supply a missing key.
+    with tempfile.TemporaryDirectory() as workdir:
+        return subprocess.run(
+            [sys.executable, "-c", "import app.main"],
+            cwd=workdir,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
 
 
 def _case(bank_id: uuid.UUID, national_id: str, session_id: uuid.UUID) -> VerificationCase:
@@ -177,3 +240,64 @@ def test_blind_index_key_is_distinct_from_encryption_keys(
 
     with pytest.raises(ValidationError, match="BLIND_INDEX_KEY"):
         Settings(_env_file=None)
+
+
+@pytest.mark.parametrize("environment", ["staging", "production"])
+@pytest.mark.parametrize(
+    ("variable", "invalid_value"),
+    [
+        ("ENCRYPTION_KEYS", None),
+        ("ENCRYPTION_KEYS", '{"v1":"dev-only-encryption-key-change-me"}'),
+        ("ENCRYPTION_ACTIVE_KEY_VERSION", None),
+    ],
+)
+def test_deployment_startup_rejects_missing_or_placeholder_encryption_keys(
+    monkeypatch: pytest.MonkeyPatch,
+    environment: str,
+    variable: str,
+    invalid_value: str | None,
+) -> None:
+    """app.main resolves Settings at import, so an invalid key ring blocks startup."""
+    _deployment_settings_env(monkeypatch, environment, **{variable: invalid_value})
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize("environment", ["staging", "production"])
+@pytest.mark.parametrize(
+    "invalid_key",
+    [
+        None,
+        "dev-only-blind-index-key-change-me",
+        "deployment-encryption-key",  # must not be reused as the national-ID HMAC key
+    ],
+)
+def test_deployment_startup_rejects_invalid_national_id_hmac_key(
+    monkeypatch: pytest.MonkeyPatch, environment: str, invalid_key: str | None
+) -> None:
+    """BLIND_INDEX_KEY is the national-ID HMAC key; missing/placeholder/reused fails."""
+    _deployment_settings_env(monkeypatch, environment, BLIND_INDEX_KEY=invalid_key)
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize("environment", ["staging", "production"])
+@pytest.mark.parametrize(
+    ("variable", "invalid_value", "expected_in_stderr"),
+    [
+        ("ENCRYPTION_KEYS", None, "encryption_keys"),
+        ("BLIND_INDEX_KEY", None, "blind_index_key"),
+        ("ENCRYPTION_KEYS", '{"v1":"dev-only-encryption-key-change-me"}', "placeholder"),
+        ("BLIND_INDEX_KEY", "dev-only-blind-index-key-change-me", "placeholder"),
+    ],
+)
+def test_app_startup_outside_development_rejects_invalid_security_keys(
+    environment: str, variable: str, invalid_value: str | None, expected_in_stderr: str
+) -> None:
+    """Importing app.main with invalid crypto settings must fail the process."""
+    result = _import_app_in_clean_process(ENVIRONMENT=environment, **{variable: invalid_value})
+
+    assert result.returncode != 0, result.stdout
+    assert expected_in_stderr in result.stderr.lower()

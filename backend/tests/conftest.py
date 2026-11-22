@@ -37,9 +37,9 @@ import app.db.models as _all_models  # noqa: F401  # register every table with B
 from app.core.deps import get_redis
 from app.core.enums import UserRole
 from app.core.health import ComponentHealth, ComponentStatus, database_health, redis_health
-from app.db.base import Base
+from app.db.base import Base, PlatformManaged
 from app.db.session import get_db_session
-from app.db.tenancy import platform_scope
+from app.db.tenancy import TenantScoped, platform_scope
 from app.main import app
 from app.modules.audit.schema import SQLITE_AUDIT_TRIGGERS
 from app.modules.auth.models import User
@@ -48,6 +48,17 @@ from app.modules.banks.service import create_api_key, create_bank
 
 TEST_PASSWORD = "Testing123!"
 _TEST_PASSWORD_HASH = hash_password(TEST_PASSWORD)
+
+
+def assert_platform_managed_model(model: type[object]) -> None:
+    """Assert shared reference data is platform-level, never tenant-owned.
+
+    Future ``government_mock`` and ``blacklist_mock`` models must pass this
+    check (see ``docs/data-ownership.md``): all banks query the same records,
+    so they must be ``PlatformManaged`` and never ``TenantScoped``.
+    """
+    assert issubclass(model, PlatformManaged)
+    assert not issubclass(model, TenantScoped)
 
 
 class FakeRedis:

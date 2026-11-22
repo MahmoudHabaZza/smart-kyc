@@ -22,7 +22,12 @@ _PLACEHOLDER_PREFIXES = (
 
 
 class Settings(BaseSettings):
-    """Typed configuration loaded from environment variables / ``.env``."""
+    """Typed configuration loaded from environment variables / ``.env``.
+
+    ``app.main`` resolves the cached instance at import time, so a validation
+    error here prevents the API from starting. Missing secrets fail in every
+    environment; placeholder values are rejected in staging/production.
+    """
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -63,7 +68,11 @@ class Settings(BaseSettings):
     # must supply real values or the app refuses to start.
     encryption_keys: dict[str, str] = Field(min_length=1)
     encryption_active_key_version: str = Field(min_length=1)
-    # Independent key for keyed-HMAC blind indexes (lookup without decryption).
+    # BLIND_INDEX_KEY is the national-ID HMAC key: it derives the keyed blind
+    # index used for abuse counting and equality lookups without decryption.
+    # There is deliberately no separate NATIONAL_ID_HMAC_KEY setting; the same
+    # independent key serves all blind indexes and is distinct from the AES
+    # encryption keys and the audit HMAC key.
     blind_index_key: str = Field(min_length=1)
 
     # Retry policy (Decision 3: max 3 attempts per stage).

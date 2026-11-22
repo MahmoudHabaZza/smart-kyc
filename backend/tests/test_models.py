@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+import pytest
 from sqlalchemy import Uuid
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Mapper
@@ -12,6 +13,9 @@ from sqlalchemy.orm import Mapper
 import app.db.models as _all_models  # noqa: F401  # register every table
 from app.db.base import Base, PlatformManaged
 from app.db.tenancy import TenantScoped, platform_scope
+from app.modules.banks.models import Bank
+from app.modules.cases.models import VerificationCase
+from tests.conftest import assert_platform_managed_model
 
 EXPECTED_TENANT_TABLES = {
     "verification_sessions",
@@ -59,6 +63,13 @@ def test_tenancy_markers_match_the_expected_table_sets() -> None:
     assert tenant_tables == EXPECTED_TENANT_TABLES
     assert platform_tables == EXPECTED_PLATFORM_TABLES
     assert tenant_tables.isdisjoint(platform_tables)
+
+
+def test_platform_managed_helper_enforces_the_future_mock_table_rule() -> None:
+    """The shared helper accepts platform tables and rejects tenant-owned ones."""
+    assert_platform_managed_model(Bank)
+    with pytest.raises(AssertionError):
+        assert_platform_managed_model(VerificationCase)
 
 
 async def test_uuid_primary_key_default_generates_uuid4(

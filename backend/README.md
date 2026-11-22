@@ -82,6 +82,17 @@ docker compose down         # add -v to erase dev data
 `docker compose` fails fast with a clear message if any required key is
 missing. Never commit `.env`.
 
+### Security keys and startup
+
+`ENCRYPTION_KEYS`, `ENCRYPTION_ACTIVE_KEY_VERSION`, `BLIND_INDEX_KEY` and
+`AUDIT_HMAC_KEY` have no defaults in application code. `app.main` resolves
+`Settings` at import time, so a missing key fails startup in every environment;
+staging and production also reject placeholder values and wildcard CORS
+origins. `BLIND_INDEX_KEY` is deliberately the single dedicated HMAC key for
+national-ID blind indexes (which the abuse counter uses) — there is no separate
+`NATIONAL_ID_HMAC_KEY` setting — and it must differ from the AES encryption keys
+and the audit HMAC key. Tests use synthetic values under `ENVIRONMENT=testing`.
+
 Apply migrations and bootstrap the first platform admin:
 
 ```bash
