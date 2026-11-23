@@ -325,3 +325,127 @@ virtual environment.
   - No production configuration or application code changed; the API image was
     rebuilt only because test files are copied into the dev image.
 - Open TODOs: unchanged from Step 6.
+
+## Step 7 — ID verification
+
+- Commits:
+  - `af3a708` `feat(step-7): add ID verification schema and settings`
+  - `673e042` `feat(step-7): add ordered ID verification stage pipeline`
+  - `17ddccc` `feat(step-7): add client ID verification flow`
+  - `docs(step-7): record final ID verification evidence` (this commit)
+- Tag: `step-7-id-verification` (annotated, on this commit).
+- `step-6-ai-pipeline` remains on `1220484a682ba79f2a13502190c06f0102c41a1f`.
+- Alembic migrations:
+  - Step 7: `d7e9b4c1a3f6` (add Step 7 ID verification metadata).
+  - Full consecutive chain used by the final cycle: `e7842d51544d`,
+    `9f1c2a7b4d3e`, `5bfb63da55a7`, `b9e4a1c7d2f8`, `c7f3a9b12e64`,
+    `f4a7c2e9b1d8`, `6a1c4d8e2b7f`, `c9e2a4b7d6f1`, `b3f8d5a1c7e2`,
+    `d7e9b4c1a3f6`.
+- Tests after Step 7: **323 passed** locally and **323 passed** via
+  `docker compose exec -T api pytest -q`.
+- Quality gates: `ruff check .` passed, `ruff format --check .` passed
+  (141 files), `mypy app` passed (100 source files).
+- New test module: `tests/test_step7_id_verification.py` covers the full mock
+  scenario matrix, encrypted OCR/portrait artifacts, retry exhaustion,
+  correction history, total-upload cap, rate-limit exclusion, per-bank
+  thresholds, progress payload safety and direct Celery task execution.
+- New endpoints:
+  - `POST /client/personal-info/correction`: full replacement payload,
+    `RESUBMISSION_REQUIRED` only, encrypted before/after snapshots, progress
+    reset and verification re-dispatch.
+  - `GET /client/session` extended with `id_current_stage`, `id_failure_codes`,
+    `id_mismatched_fields`, `required_action` and `total_uploads_remaining`.
+  - `POST /client/id-document` now enforces `MAX_TOTAL_ID_UPLOADS` before
+    validation and returns `409 TOTAL_UPLOAD_LIMIT_EXCEEDED` on the over-cap
+    attempt.
+- Stage order: `image_quality` → `ocr_extraction` → `data_comparison` →
+  `forgery_detection` → `portrait_extraction` → `id_result`; execution stops at
+  the first non-`PASSED` gate.
+- New settings: `MAX_TOTAL_ID_UPLOADS` default `6`. The Step 6.1 controls
+  `AI_CALL_TIMEOUT_SECONDS=10.0`, `STUCK_CASE_AFTER_SECONDS=300`,
+  `STUCK_CASE_SCAN_SECONDS=60.0` and `MAX_CASE_REDISPATCHES=2` remain in force.
+  `MAX_STAGE_ATTEMPTS=3` governs the persistent-mismatch path.
+- Error codes: `IMAGE_BLURRY`, `IMAGE_TOO_DARK`, `DOCUMENT_NOT_VISIBLE`,
+  `DOCUMENT_INCOMPLETE`, `LOW_RESOLUTION`, `OCR_INSUFFICIENT`,
+  `OCR_FIELD_MISSING:<field>`, `OCR_NATIONAL_ID_INVALID`, `DATA_MISMATCH`,
+  `AI_PROCESSING_FAILURE`, `FORGERY_SUSPECTED`, `ID_PORTRAIT_NOT_FOUND`,
+  `RETRY_LIMIT_EXCEEDED`, `DATA_MISMATCH_PERSISTENT`,
+  `TOTAL_UPLOAD_LIMIT_EXCEEDED`.
+- Audit events: `id_stage_started`, `image_quality_passed`,
+  `image_quality_failed`, `ocr_passed`, `ocr_failed`,
+  `data_comparison_passed`, `data_comparison_mismatch`,
+  `forgery_check_passed`, `forgery_check_suspicious`,
+  `portrait_extracted`, `portrait_not_found`, `id_verification_passed`,
+  `id_verification_manual_review`, `id_verification_resubmission_required`,
+  `data_correction_submitted` and `total_upload_limit_exceeded`.
+- Mock scenarios exercised: `HAPPY`, `LOW_QUALITY`, `OCR_MISSING_FIELDS`,
+  `OCR_LOW_CONFIDENCE`, `OCR_MISMATCH`, `FORGERY_SUSPICIOUS`, `NO_FACE_FOUND`,
+  `PORTRAIT_MULTIPLE_FACES`, `PORTRAIT_LOW_CONFIDENCE`, `TIMEOUT`, `EXCEPTION`
+  and `ERROR`.
+- PostgreSQL verification: a temporary `kyc_migration_step7` database ran
+  `alembic heads` → `upgrade head` → `alembic check` → `downgrade base` →
+  `upgrade head` → `alembic check`. The head is `d7e9b4c1a3f6`, and both checks
+  reported `No new upgrade operations detected.` The temporary database was
+  dropped. The main Compose database was upgraded from `6a1c4d8e2b7f` to
+  `d7e9b4c1a3f6`.
+- Container verification: rebuilt/recreated the `api`, `worker`, `ai_worker`
+  and `beat` services after the migrations/code became available. All six
+  services are up; `GET /health` returned `200` with `database: ok` and
+  `redis: ok`.
+- Decisions not in the prompt:
+  - `StageType` adds `OCR_EXTRACTION`, `DATA_COMPARISON`, `FORGERY_DETECTION`,
+    `PORTRAIT_EXTRACTION` and `ID_RESULT`; all pre-existing labels are retained
+    for historical `stage_results` rows and PostgreSQL enum safety.
+  - `ScoringConfig.id_thresholds` is per-bank JSON, seeded from
+    `DEFAULT_ID_VERIFICATION_THRESHOLDS`. Pipelines read but never write it;
+    only a future platform admin API may edit it.
+  - `VerificationCase` progress columns store only stage names, stable codes
+    and field names. No OCR values, image bytes or storage keys are exposed in
+    progress or audit metadata.
+  - OCR values are stored only in the encrypted `VerificationCase.ocr_data`
+    snapshot; the portrait crop is stored only as an encrypted `ID_PORTRAIT`
+    `Document`, never in indicators or stage telemetry.
+  - Progress fields are written after audit flushes and immediately before the
+    status transition, so optimistic-lock `version` increments once per stage.
+    `_audit_case` takes `failure_codes`/`mismatched_fields` explicitly instead
+    of reading a stale case object.
+  - The generic runner gained `StageContext.session/store/state`,
+    `StageOutcome.consume_retry`, optional `Stage.component` and store
+    injection. Generic Step 6 audits are unchanged; only `Stage.id_stage=True`
+    emits the named Step 7 events.
+  - All ID stages use `PENDING_MANUAL_REVIEW` as `rejected_status`; no ID gate
+    auto-rejects a case. Persistent data mismatch reaches manual review with
+    `DATA_MISMATCH_PERSISTENT`, never `REJECTED`.
+  - `data_comparison` consumes `RetryStage.DATA_CORRECTION` itself and sets
+    `consume_retry=False`, so the generic runner does not double-count the
+    retry. After `max_stage_attempts`, the stage fails safe.
+  - `ID_VERIFICATION_STAGES` is exported from `app/workers/id_stages.py` and
+    imported by `app/workers/tasks.py`; the task body therefore contains no
+    business gate logic.
+  - The total-upload counter increments after the uploadable-status check but
+    before image validation, so invalid attempts count; rate-limited requests
+    never reach the service and do not count. The over-cap attempt is counted,
+    audited with `TOTAL_UPLOAD_LIMIT_EXCEEDED`, committed and refused with 409.
+  - `required_action` maps `TOTAL_UPLOAD_LIMIT_EXCEEDED` to `NONE`,
+    `DATA_MISMATCH*` in ready/resubmission to `CORRECT_PERSONAL_DATA`, other
+    ready/resubmission cases to `UPLOAD_NEW_ID_IMAGE`, and in-progress/passed/
+    manual/automated cases to `WAIT`. The limit code is also excluded when
+    deriving a correction `reason_code`.
+  - Correction reuses the full `PersonalInfoRequest` validation, persists
+    encrypted before/after snapshots in `PersonalInfoCorrection`, records only
+    stable changed field names, clears OCR/progress state, reuses the
+    personal-information limiter and re-dispatches only from
+    `RESUBMISSION_REQUIRED`.
+  - `MockScenario.OCR_MISMATCH` now returns structurally valid but different
+    PII. This lets `ocr_extraction` pass so `data_comparison` is the failing
+    gate, while the Step 6 assertion that the extracted national ID differs
+    from the expected value remains true.
+  - Step 7 stage-row assertions filter out the Step 5 `file_upload` stage, so
+    the ordered ID pipeline is measured independently of onboarding telemetry.
+  - During final verification the Docker host C: volume filled and BuildKit
+    reported a read-only metadata filesystem. Only disposable pip and browser
+    temp caches were cleared and Docker Desktop was restarted; no source,
+    configuration, Compose volume or credential file was changed.
+- Open TODOs: real ID/biometric providers, a platform admin API for
+  `id_thresholds`, reviewer/manual-decision APIs and bank callback delivery
+  remain out of scope for this mock-only step.
