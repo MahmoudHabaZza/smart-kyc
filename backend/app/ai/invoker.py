@@ -28,6 +28,7 @@ from app.ai.results import (
     ImageQualityResult,
     LivenessResult,
     OcrResult,
+    PortraitExtractionResult,
     error_result,
 )
 from app.ai.scenarios import MockScenario, parse_scenario
@@ -81,6 +82,7 @@ async def invoke_ai(
     case_id: uuid.UUID | None = None,
     expected_fields: Mapping[str, str] | None = None,
     scenario: MockScenario | str | None = None,
+    operation: str | None = None,
 ) -> AnyAiResult:
     """Call ``fn`` safely and always return a typed result.
 
@@ -92,7 +94,9 @@ async def invoke_ai(
 
     No exception, timeout or invalid payload can become a PASS or escape into
     the pipeline. ``case_id``/``expected_fields``/``scenario`` are wrapper-only
-    controls: only ``*images`` reach ``fn``.
+    controls: only ``*images`` reach ``fn``. ``operation`` selects the result
+    shape when one component exposes more than one call (portrait extraction vs
+    face comparison); callers must pass it explicitly for that operation.
     """
     started = perf_counter()
     provider_name, provider_version = _provider_metadata(fn)
@@ -114,7 +118,11 @@ async def invoke_ai(
         else:
             raw = await asyncio.wait_for(asyncio.to_thread(fn, *safe_images), timeout=timeout)
 
-        model = _RESULT_MODELS[component]
+        model = (
+            PortraitExtractionResult
+            if component is AIComponent.FACE_MATCH and operation == "extract_id_portrait"
+            else _RESULT_MODELS[component]
+        )
         try:
             if isinstance(raw, BaseModel):
                 result = model.model_validate(raw.model_dump())
@@ -147,6 +155,7 @@ async def invoke_ai(
             provider_version=provider_version,
             duration_ms=_duration_ms(started),
             error_code=error_code,
+            operation=operation,
         )
     finally:
         if token is not None:

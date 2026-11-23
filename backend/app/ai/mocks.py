@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from functools import lru_cache
+from io import BytesIO
 from typing import cast
+
+from PIL import Image, ImageDraw
 
 from app.ai.context import current_mock_context
 from app.ai.results import (
@@ -12,6 +16,7 @@ from app.ai.results import (
     FORGERY_INDICATOR_KEYS,
     LIVENESS_ATTACK_KEYS,
     OCR_FIELD_KEYS,
+    PORTRAIT_INDICATOR_KEYS,
     SELFIE_QUALITY_KEYS,
     AIComponent,
     FaceMatchResult,
@@ -22,6 +27,7 @@ from app.ai.results import (
     LivenessResult,
     OcrField,
     OcrResult,
+    PortraitExtractionResult,
     error_result,
 )
 from app.ai.scenarios import MockScenario, parse_scenario
@@ -174,6 +180,54 @@ def _face_match(scenario: MockScenario) -> FaceMatchResult:
     )
 
 
+@lru_cache(maxsize=1)
+def _mock_portrait_jpeg() -> bytes:
+    """Return deterministic, metadata-free JPEG bytes for the mock crop."""
+    image = Image.new("RGB", (96, 120), (238, 226, 208))
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((22, 18, 74, 74), fill=(210, 174, 142))
+    draw.rectangle((16, 80, 80, 120), fill=(48, 72, 112))
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG", quality=90)
+    return buffer.getvalue()
+
+
+def _portrait(scenario: MockScenario) -> PortraitExtractionResult:
+    face_count = 1
+    confidence = 0.96
+    status = AIStatus.PASS
+    if scenario is MockScenario.PORTRAIT_MULTIPLE_FACES:
+        face_count, confidence, status = 2, 0.91, AIStatus.REVIEW
+    elif scenario is MockScenario.PORTRAIT_LOW_CONFIDENCE:
+        confidence, status = 0.55, AIStatus.REVIEW
+    elif scenario is MockScenario.NO_FACE_FOUND:
+        face_count, confidence, status = 0, 0.0, AIStatus.FAIL
+
+    single = face_count == 1 and status is AIStatus.PASS
+    values = {
+        "face_detection": 1.0 if single else 0.0,
+        "face_count": 1.0 if single else 0.0,
+        "detection_confidence": confidence,
+    }
+    return PortraitExtractionResult(
+        component=AIComponent.FACE_MATCH,
+        status=status,
+        score=confidence,
+        indicators={
+            key: Indicator(value=values[key], passed=values[key] >= 0.8)
+            for key in PORTRAIT_INDICATOR_KEYS
+        },
+        face_detected=single,
+        face_count=face_count,
+        detection_confidence=confidence,
+        bounding_box=(0.18, 0.12, 0.82, 0.72) if single else None,
+        portrait_jpeg=_mock_portrait_jpeg() if single else None,
+        provider_name=_PROVIDER_NAME,
+        provider_version=_PROVIDER_VERSION,
+        duration_ms=1.0,
+    )
+
+
 def _liveness(scenario: MockScenario) -> LivenessResult:
     confidence = 0.95
     status = AIStatus.PASS
@@ -282,6 +336,22 @@ class MockAiProvider:
                 ),
             )
         return _face_match(scenario)
+
+    async def extract_id_portrait(self, id_image_bytes: bytes) -> PortraitExtractionResult:
+        scenario = await _apply_controls()
+        if scenario is MockScenario.ERROR:
+            return cast(
+                "PortraitExtractionResult",
+                error_result(
+                    AIComponent.FACE_MATCH,
+                    provider_name=_PROVIDER_NAME,
+                    provider_version=_PROVIDER_VERSION,
+                    duration_ms=1.0,
+                    error_code="MOCK_ERROR",
+                    operation="extract_id_portrait",
+                ),
+            )
+        return _portrait(scenario)
 
     async def analyze(self, selfie: bytes) -> LivenessResult:
         scenario = await _apply_controls()

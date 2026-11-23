@@ -75,12 +75,13 @@ def test_platform_managed_helper_enforces_the_future_mock_table_rule() -> None:
 
 
 def test_document_kind_has_no_legacy_id_image() -> None:
-    """The Step 2 legacy label is gone; only Step 5 kinds remain."""
+    """The Step 2 legacy label is gone; Step 6.1 adds the ID portrait crop."""
     assert not hasattr(DocumentKind, "ID_IMAGE")
     assert {kind.value for kind in DocumentKind} == {
         "id_front",
         "selfie",
         "extracted_portrait",
+        "id_portrait",
     }
 
 

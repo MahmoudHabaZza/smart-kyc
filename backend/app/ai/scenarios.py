@@ -21,6 +21,8 @@ class MockScenario(StrEnum):
     FACE_AMBIGUOUS = "face_ambiguous"
     FACE_LOW = "face_low"
     NO_FACE_FOUND = "no_face_found"
+    PORTRAIT_MULTIPLE_FACES = "portrait_multiple_faces"
+    PORTRAIT_LOW_CONFIDENCE = "portrait_low_confidence"
     TIMEOUT = "timeout"
     EXCEPTION = "exception"
     ERROR = "error"

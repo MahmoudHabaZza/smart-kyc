@@ -25,7 +25,7 @@ _OPERATIONS: dict[AIComponent, frozenset[str]] = {
     AIComponent.IMAGE_QUALITY: frozenset({"analyze_document", "analyze_selfie"}),
     AIComponent.OCR: frozenset({"extract"}),
     AIComponent.FORGERY: frozenset({"detect"}),
-    AIComponent.FACE_MATCH: frozenset({"compare"}),
+    AIComponent.FACE_MATCH: frozenset({"compare", "extract_id_portrait"}),
     AIComponent.LIVENESS: frozenset({"analyze"}),
 }
 

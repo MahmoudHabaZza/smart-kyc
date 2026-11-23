@@ -71,6 +71,9 @@ class DocumentKind(StrEnum):
     ID_FRONT = "id_front"
     SELFIE = "selfie"
     EXTRACTED_PORTRAIT = "extracted_portrait"
+    # Step 6.1 housekeeping reverses Step 6's "no portrait during ID check"
+    # decision: the pipeline now stores one encrypted crop per ID version.
+    ID_PORTRAIT = "id_portrait"
 
 
 class DocumentStatus(StrEnum):

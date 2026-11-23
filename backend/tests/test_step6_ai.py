@@ -37,6 +37,7 @@ from app.ai.results import (
     FORGERY_INDICATOR_KEYS,
     LIVENESS_ATTACK_KEYS,
     OCR_FIELD_KEYS,
+    PORTRAIT_INDICATOR_KEYS,
     SELFIE_QUALITY_KEYS,
     AIComponent,
     ForgeryResult,
@@ -45,6 +46,7 @@ from app.ai.results import (
     Indicator,
     LivenessResult,
     OcrResult,
+    PortraitExtractionResult,
     error_result,
     indicators_for,
 )
@@ -255,6 +257,8 @@ def test_all_documented_scenarios_parse() -> None:
         "face_ambiguous",
         "face_low",
         "no_face_found",
+        "portrait_multiple_faces",
+        "portrait_low_confidence",
         "timeout",
         "exception",
         "error",
@@ -327,6 +331,10 @@ async def test_context_is_removed_after_invocation() -> None:
         ("compare", MockScenario.FACE_AMBIGUOUS, AIStatus.REVIEW),
         ("compare", MockScenario.FACE_LOW, AIStatus.FAIL),
         ("compare", MockScenario.NO_FACE_FOUND, AIStatus.FAIL),
+        ("extract_id_portrait", MockScenario.HAPPY, AIStatus.PASS),
+        ("extract_id_portrait", MockScenario.PORTRAIT_MULTIPLE_FACES, AIStatus.REVIEW),
+        ("extract_id_portrait", MockScenario.PORTRAIT_LOW_CONFIDENCE, AIStatus.REVIEW),
+        ("extract_id_portrait", MockScenario.NO_FACE_FOUND, AIStatus.FAIL),
         ("analyze", MockScenario.HAPPY, AIStatus.PASS),
         ("analyze", MockScenario.LIVENESS_BORDERLINE, AIStatus.REVIEW),
         ("analyze", MockScenario.LIVENESS_SUSPICIOUS, AIStatus.FAIL),
@@ -342,10 +350,17 @@ async def test_mock_provider_scenarios_produce_the_expected_status(
         "extract": AIComponent.OCR,
         "detect": AIComponent.FORGERY,
         "compare": AIComponent.FACE_MATCH,
+        "extract_id_portrait": AIComponent.FACE_MATCH,
         "analyze": AIComponent.LIVENESS,
     }[operation]
     images = (_IMAGE, _IMAGE) if operation == "compare" else (_IMAGE,)
-    result = await invoke_ai(component, getattr(provider, operation), *images, scenario=scenario)
+    result = await invoke_ai(
+        component,
+        getattr(provider, operation),
+        *images,
+        scenario=scenario,
+        operation=operation if operation == "extract_id_portrait" else None,
+    )
     assert result.status is expected_status
 
 
@@ -502,10 +517,45 @@ def test_unknown_operation_is_rejected() -> None:
         registry.method(AIComponent.IMAGE_QUALITY, "delete_all_images")
 
 
-def test_portrait_extraction_is_not_an_allowed_provider_operation() -> None:
+def test_portrait_extraction_is_an_allowed_provider_operation() -> None:
     registry = ProviderRegistry()
-    with pytest.raises(AiInvocationError):
-        registry.method(AIComponent.FACE_MATCH, "extract_id_portrait")
+    operation = registry.method(AIComponent.FACE_MATCH, "extract_id_portrait")
+    assert callable(operation)
+
+
+async def test_portrait_result_shape_is_operation_aware_and_has_no_pii_indicators() -> None:
+    result = await invoke_ai(
+        AIComponent.FACE_MATCH,
+        MockAiProvider().extract_id_portrait,
+        _IMAGE,
+        scenario=MockScenario.HAPPY,
+        operation="extract_id_portrait",
+    )
+    assert isinstance(result, PortraitExtractionResult)
+    assert result.face_count == 1
+    assert result.portrait_jpeg is not None
+    assert result.portrait_jpeg.startswith(b"\xff\xd8")
+    assert set(result.indicators) == set(PORTRAIT_INDICATOR_KEYS)
+    assert "portrait_jpeg" not in result.model_dump(mode="json")["indicators"]
+
+
+async def test_portrait_failure_scenarios_never_return_image_bytes() -> None:
+    provider = MockAiProvider()
+    for scenario in (
+        MockScenario.NO_FACE_FOUND,
+        MockScenario.PORTRAIT_MULTIPLE_FACES,
+        MockScenario.PORTRAIT_LOW_CONFIDENCE,
+        MockScenario.ERROR,
+    ):
+        result = await invoke_ai(
+            AIComponent.FACE_MATCH,
+            provider.extract_id_portrait,
+            _IMAGE,
+            scenario=scenario,
+            operation="extract_id_portrait",
+        )
+        assert isinstance(result, PortraitExtractionResult)
+        assert result.portrait_jpeg is None
 
 
 def test_mock_provider_is_refused_outside_development_without_opt_in() -> None:

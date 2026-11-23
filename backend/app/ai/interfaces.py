@@ -16,6 +16,7 @@ from app.ai.results import (
     ImageQualityResult,
     LivenessResult,
     OcrResult,
+    PortraitExtractionResult,
 )
 
 ImageBytes = bytes
@@ -77,6 +78,9 @@ class FaceMatcher(Protocol):
 
     async def compare(self, id_image: ImageBytes, selfie: ImageBytes) -> FaceMatchResult:
         """Compare an ID image with a selfie."""
+
+    async def extract_id_portrait(self, id_image_bytes: ImageBytes) -> PortraitExtractionResult:
+        """Crop a single face from an ID image; no PII or case IDs are accepted."""
 
 
 @runtime_checkable

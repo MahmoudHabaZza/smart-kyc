@@ -14,12 +14,15 @@ All interfaces live in `app/ai/interfaces.py` and accept opaque image bytes only
 | `image_quality` | `ImageQualityAnalyzer` | `analyze_document(image)`, `analyze_selfie(image)` | `ImageQualityResult` |
 | `ocr` | `OcrExtractor` | `extract(image)` | `OcrResult` |
 | `forgery` | `ForgeryDetector` | `detect(image)` | `ForgeryResult` |
-| `face_match` | `FaceMatcher` | `compare(id_image, selfie)` | `FaceMatchResult` |
+| `face_match` | `FaceMatcher` | `compare(id_image, selfie)`, `extract_id_portrait(id_image_bytes)` | `FaceMatchResult`, `PortraitExtractionResult` |
 | `liveness` | `LivenessDetector` | `analyze(selfie)` | `LivenessResult` |
 
 Case IDs, PII, filenames and image paths are never provider arguments. The
-allowed operation names are enforced by `ProviderRegistry.method(...)`;
-`extract_id_portrait` was intentionally not registered.
+allowed operation names are enforced by `ProviderRegistry.method(...)`.
+Step 6 initially did **not** register `extract_id_portrait`; Step 6.1 housekeeping
+reversed that decision so Step 7 can store one encrypted portrait crop per ID
+document version. `invoke_ai(..., operation="extract_id_portrait")` selects the
+portrait result shape; every other face-match call keeps `FaceMatchResult`.
 
 ## Result contract
 
@@ -31,9 +34,12 @@ Every result in `app/ai/results.py` carries:
 - `ERROR` requires an `error_code`; non-error statuses reject one.
 - Indicator keys are fixed per component (`DOCUMENT_QUALITY_KEYS`,
   `SELFIE_QUALITY_KEYS`, `FORGERY_INDICATOR_KEYS`,
-  `FACE_MATCH_INDICATOR_KEYS`, `LIVENESS_ATTACK_KEYS`). PII-like or image-like
-  keys such as `national_id`, `name`, `address`, `raw_text`, `image` and
-  `portrait` are rejected by validation.
+  `FACE_MATCH_INDICATOR_KEYS`, `LIVENESS_ATTACK_KEYS`,
+  `PORTRAIT_INDICATOR_KEYS`). PII-like or image-like keys such as `national_id`,
+  `name`, `address`, `raw_text`, `image` and `portrait` are rejected by validation.
+- `PortraitExtractionResult` is the one result allowed to carry a JPEG crop, in
+  its dedicated `portrait_jpeg` field. The crop is never copied into
+  `indicators`, stage-result telemetry, audit metadata or logs.
 - `OcrResult.fields` is the only PII-shaped payload; the pipeline never logs or
   persists those values. Digit normalisation is applied by the wrapper so
   Arabic-Indic and Extended Arabic-Indic digits become ASCII before comparison.
@@ -103,7 +109,9 @@ Available scenarios:
 | `liveness_suspicious` | `FAIL` |
 | `face_ambiguous` | `REVIEW` |
 | `face_low` | `FAIL` |
-| `no_face_found` | `FAIL`, both faces undetected |
+| `no_face_found` | `FAIL`, both faces undetected / no portrait crop |
+| `portrait_multiple_faces` | two detected faces, no crop, `REVIEW` |
+| `portrait_low_confidence` | one weak detection, no crop, `REVIEW` |
 | `timeout` | sleep past the invocation timeout → `AI_TIMEOUT` |
 | `exception` | raise → `AI_EXCEPTION` |
 | `error` | return a component-shaped `ERROR` with `MOCK_ERROR` |
