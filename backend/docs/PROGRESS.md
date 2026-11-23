@@ -147,3 +147,72 @@ virtual environment.
   `{id_front,selfie,extracted_portrait}`.
 - Open TODOs: Step 6 AI provider layer, Celery pipeline and transactional
   dispatch; no step-5.1 TODOs remain.
+
+## Step 6 — AI provider layer and pipeline framework
+
+- Commits:
+  - `7be3b2a` `feat(step-6): add swappable AI provider layer and mocks`
+  - `9546bcf` `feat(step-6): add fail-safe pipeline and post-commit dispatch`
+  - `2b16cb7` `test(step-6): cover AI contracts, pipeline and dispatch`
+  - `8dcdeef` `docs(step-6): document provider controls and AI queue`
+  - `docs(step-6): record final progress and tag evidence` (this commit)
+- Tag: `step-6-ai-pipeline` (annotated, on this commit)
+- Alembic migration: `6a1c4d8e2b7f` (add AI pipeline metadata)
+- Tests after Step 6: **291 passed**
+- Quality gates: `ruff check .` passed, `ruff format --check .` passed
+  (134 files), `mypy app` passed (98 source files).
+- Migration verification: clean PostgreSQL temporary database `upgrade head` →
+  `alembic check` → `downgrade base` → `upgrade head` → `alembic check`
+  completed with `6a1c4d8e2b7f (head)` and no new upgrade operations detected.
+- Documentation/config touched: `README.md`, `docs/ai-provider-guide.md` (new),
+  `docs/flow-mapping.md`, `docs/status-mapping.md`, `.env.example` and
+  `docker-compose.yml`. Compose now runs a dedicated `ai_worker` on the `ai`
+  queue while `worker` keeps the `default` queue.
+- New settings: `AI_PROVIDER_IMAGE_QUALITY`, `AI_PROVIDER_OCR`,
+  `AI_PROVIDER_FORGERY`, `AI_PROVIDER_FACE_MATCH`, `AI_PROVIDER_LIVENESS`,
+  `AI_CALL_TIMEOUT_SECONDS`, `AI_TASK_SOFT_TIME_LIMIT_SECONDS`,
+  `AI_TASK_TIME_LIMIT_SECONDS`, `AI_WORKER_CONCURRENCY`,
+  `AI_DEFAULT_MOCK_SCENARIO`, `ALLOW_MOCK_AI_IN_PROD`.
+- Decisions not in the prompt:
+  - `invoke_ai` uses `asyncio.wait_for` with `AI_CALL_TIMEOUT_SECONDS=10.0`;
+    async providers are cancelled, sync providers run via `asyncio.to_thread`
+    and are discarded on overrun, and Celery soft/hard limits are backstops.
+  - Mock-only controls live in `app/ai/context.py::MockContext` outside every
+    provider signature. Happy OCR can therefore echo entered case fields
+    without passing case IDs or PII to a provider or persisting extracted
+    values in `stage_results`.
+  - `ai_scenario_overrides` is tenant-scoped and stores only IDs, component,
+    scenario and timestamps. Reads/writes through the CLI are refused outside
+    development unless `ALLOW_MOCK_AI_IN_PROD=true`; mock providers use the
+    same gate.
+  - Only provider name `"mock"` is registered. Unknown provider names and
+    unknown default scenarios fail `Settings` validation at startup; registry
+    warm-up also runs in the API lifespan and Celery `worker_ready`.
+  - `AIStatus.ERROR` was added; downgrade keeps the PostgreSQL enum value and
+    only removes the Step 6 columns/table. Timestamp columns are explicitly
+    non-nullable so `alembic check` has no drift.
+  - Mid-verification case statuses may fail safe to `PENDING_MANUAL_REVIEW`,
+    so a crash or exhausted infrastructure retry never auto-approves or
+    deadlocks the case.
+  - After-commit callbacks are stored in `session.info` and broker failures are
+    logged/swallowed, so a committed upload does not become a false 500; a
+    rollback discards the dispatch callback.
+  - `ID_VERIFICATION_STAGES` is deliberately empty. The queue, runner, retry
+    and fail-safe framework ships without business decision logic.
+  - A single `FaceMatchResult` has fixed indicators and no image/portrait
+    bytes; `extract_id_portrait` is not an allowed registry operation.
+    `LivenessResult` uses the common `indicators` map with
+    `LIVENESS_ATTACK_KEYS`.
+  - The Celery task uses manual exponential backoff (1s, 2s) and a final
+    fail-safe instead of `autoretry_for`; AI ERROR/REVIEW verdicts are never
+    retried. It accepts only string IDs, reloads the bank from the case row,
+    and uses `acks_late`/`reject_on_worker_lost`.
+  - `ai_default_mock_scenario` validation converts `AiInvocationError` to
+    `ValueError` so bad configuration fails as a Pydantic `ValidationError`.
+  - Worker commits occur inside `tenant_scope(bank_id)` because SQLAlchemy's
+    ORM flush at `session.commit()` still enforces tenant guards.
+  - Tests set `ALLOW_MOCK_AI_IN_PROD=true` via `os.environ.setdefault` and
+    intercept broker dispatch with `tests/conftest.py::dispatched_id_verifications`.
+- Open TODOs: register real ID/biometric stages in later steps; add real
+  provider implementations beyond `mock`; add reviewer/manual-decision APIs and
+  bank callback delivery.
