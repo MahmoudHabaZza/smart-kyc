@@ -24,3 +24,6 @@ class ScoringConfig(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
     weights: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     approval_threshold: Mapped[float] = mapped_column(Float, nullable=False)
     hard_rules: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    # Step 7 ID-stage gates. Only a platform admin API (later step) may edit
+    # these; per-request pipelines read them but never write them.
+    id_thresholds: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)

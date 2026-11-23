@@ -28,6 +28,7 @@ EXPECTED_TENANT_TABLES = {
     "documents",
     "decisions",
     "scoring_configs",
+    "personal_info_corrections",
 }
 
 EXPECTED_PLATFORM_TABLES = {

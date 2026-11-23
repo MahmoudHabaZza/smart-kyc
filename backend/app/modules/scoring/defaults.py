@@ -15,6 +15,22 @@ DEFAULT_SCORING_WEIGHTS: dict[str, float] = {
 
 DEFAULT_APPROVAL_THRESHOLD: float = 0.80
 
+# Step 7 ID-stage gates are per-bank and stored in ``scoring_configs``. They
+# are thresholds only, not a scoring model; Step 10 owns the weighted engine.
+# Every indicator value is a quality/confidence score where higher is better.
+DEFAULT_ID_VERIFICATION_THRESHOLDS: dict[str, float] = {
+    "image_quality_min_score": 0.70,
+    "image_blur_min": 0.70,
+    "image_resolution_min": 0.70,
+    "image_brightness_min": 0.70,
+    "image_contrast_min": 0.70,
+    "document_visibility_min": 0.70,
+    "document_completeness_min": 0.70,
+    "ocr_min_confidence": 0.70,
+    "forgery_risk_max": 0.50,
+    "portrait_detection_min_confidence": 0.70,
+}
+
 # Hard rules are toggles only; the engine reads them from the DB per bank.
 DEFAULT_HARD_RULES: dict[str, bool] = {
     "blacklist_match_rejects": True,

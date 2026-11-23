@@ -20,6 +20,7 @@ from app.modules.banks.models import Bank, BankApiKey
 from app.modules.scoring.defaults import (
     DEFAULT_APPROVAL_THRESHOLD,
     DEFAULT_HARD_RULES,
+    DEFAULT_ID_VERIFICATION_THRESHOLDS,
     DEFAULT_SCORING_WEIGHTS,
 )
 from app.modules.scoring.models import ScoringConfig
@@ -92,6 +93,7 @@ async def create_bank(
             weights=dict(DEFAULT_SCORING_WEIGHTS),
             approval_threshold=DEFAULT_APPROVAL_THRESHOLD,
             hard_rules=dict(DEFAULT_HARD_RULES),
+            id_thresholds=dict(DEFAULT_ID_VERIFICATION_THRESHOLDS),
         )
     )
     await session.flush()

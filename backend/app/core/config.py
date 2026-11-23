@@ -103,6 +103,8 @@ class Settings(BaseSettings):
     document_orphan_cleanup_seconds: int = Field(default=3600, gt=0)
     id_upload_max_requests: int = Field(default=20, gt=0)
     id_upload_window_seconds: int = Field(default=300, gt=0)
+    # Total ID-front uploads per case, including rejected image attempts.
+    max_total_id_uploads: int = Field(default=6, gt=0)
 
     # Step 6: AI providers, safe invocation and the dedicated pipeline worker.
     ai_provider_image_quality: str = Field(default="mock", min_length=1)

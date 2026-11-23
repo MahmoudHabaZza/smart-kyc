@@ -47,8 +47,15 @@ class StageType(StrEnum):
     FILE_UPLOAD = "file_upload"
     IMAGE_QUALITY = "image_quality"
     OCR = "ocr"
+    # Step 7 uses the explicit pipeline names; the Step 6 labels are kept for
+    # historical stage_result rows and must never be renamed or removed.
     DATA_MATCH = "data_match"
     FORGERY = "forgery"
+    OCR_EXTRACTION = "ocr_extraction"
+    DATA_COMPARISON = "data_comparison"
+    FORGERY_DETECTION = "forgery_detection"
+    PORTRAIT_EXTRACTION = "portrait_extraction"
+    ID_RESULT = "id_result"
     SELFIE_QUALITY = "selfie_quality"
     LIVENESS = "liveness"
     FACE_MATCH = "face_match"
@@ -150,3 +157,21 @@ class AuditAction(StrEnum):
     # Step 6.1 watchdog for cases left in progress after a lost dispatch.
     CASE_REDISPATCHED = "case.redispatch_queued"
     CASE_REDISPATCH_LIMIT_EXCEEDED = "case.redispatch_limit_exceeded"
+
+    # Step 7: ID verification stage outcomes (metadata only, never PII).
+    ID_STAGE_STARTED = "id_stage_started"
+    IMAGE_QUALITY_PASSED = "image_quality_passed"
+    IMAGE_QUALITY_FAILED = "image_quality_failed"
+    OCR_PASSED = "ocr_passed"
+    OCR_FAILED = "ocr_failed"
+    DATA_COMPARISON_PASSED = "data_comparison_passed"
+    DATA_COMPARISON_MISMATCH = "data_comparison_mismatch"
+    DATA_CORRECTION_SUBMITTED = "data_correction_submitted"
+    FORGERY_CHECK_PASSED = "forgery_check_passed"
+    FORGERY_CHECK_SUSPICIOUS = "forgery_check_suspicious"
+    PORTRAIT_EXTRACTED = "portrait_extracted"
+    PORTRAIT_NOT_FOUND = "portrait_not_found"
+    ID_VERIFICATION_PASSED = "id_verification_passed"
+    ID_VERIFICATION_MANUAL_REVIEW = "id_verification_manual_review"
+    ID_VERIFICATION_RESUBMISSION_REQUIRED = "id_verification_resubmission_required"
+    TOTAL_UPLOAD_LIMIT_EXCEEDED = "total_upload_limit_exceeded"

@@ -84,6 +84,13 @@ class VerificationCase(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
     )
     ocr_data: Mapped[dict[str, Any] | None] = mapped_column(EncryptedJSON)
 
+    # Step 7 ID progress. Only stage names, stable codes and field names are
+    # stored here; OCR values, image bytes and storage keys never are.
+    id_current_stage: Mapped[str | None] = mapped_column(String(64))
+    id_failure_codes: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    id_mismatched_fields: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    id_upload_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
     # Abuse prevention: total attempts for this national ID across cases.
     national_id_attempt_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
 
