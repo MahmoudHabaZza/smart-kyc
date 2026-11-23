@@ -250,3 +250,30 @@ virtual environment.
     changed and no secret was logged.
   - No new settings or migrations were introduced by this housekeeping fix.
 - Open TODOs: unchanged from Step 6.
+
+## Step 6.2 — Housekeeping
+
+- Commits:
+  - `test(step-6.2): isolate pytest secrets from Compose environment`
+    (this commit)
+- Tag: no new tag; `step-6-ai-pipeline` remains on `1220484`.
+- Tests after housekeeping: **291 passed** locally and **291 passed** via
+  `docker compose exec -T api pytest -q`.
+- Quality gates: `ruff check .` passed, `ruff format --check .` passed
+  (134 files), `mypy app` passed (98 source files).
+- Regression evidence: the full suite also passes with a simulated Compose
+  environment containing only one encryption/storage key version and
+  `ALLOW_MOCK_AI_IN_PROD=false`; previously that combination failed
+  `tests/test_crypto.py::test_decrypt_uses_the_version_embedded_in_the_envelope`.
+- Decisions not in the prompt:
+  - `tests/conftest.py` now installs its synthetic environment unconditionally
+    before importing `app`. `setdefault` allowed Compose or shell values to win,
+    and `Settings` is cached at import time, so a deployment key ring silently
+    removed the `v2` rotation key from the test suite.
+  - The test environment pins `ENVIRONMENT`, both key rings and versions,
+    `BLIND_INDEX_KEY`, `AUDIT_HMAC_KEY`, a long synthetic `JWT_SECRET_KEY`, and
+    `ALLOW_MOCK_AI_IN_PROD=true`. Tests that need other values override them
+    with `monkeypatch` or `model_copy`.
+  - No production configuration or application code changed; the API image was
+    rebuilt only because test files are copied into the dev image.
+- Open TODOs: unchanged from Step 6.

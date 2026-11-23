@@ -16,22 +16,26 @@ from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
-os.environ.setdefault("ENVIRONMENT", "testing")
-os.environ.setdefault(
-    "ENCRYPTION_KEYS",
-    json.dumps({"v1": "test-encryption-key-v1", "v2": "test-encryption-key-v2"}),
-)
-os.environ.setdefault("ENCRYPTION_ACTIVE_KEY_VERSION", "v1")
-os.environ.setdefault("BLIND_INDEX_KEY", "test-blind-index-key")
-os.environ.setdefault("AUDIT_HMAC_KEY", "test-audit-hmac-key")
-os.environ.setdefault(
-    "STORAGE_MASTER_KEYS",
-    json.dumps({"v1": "test-storage-master-key-v1", "v2": "test-storage-master-key-v2"}),
-)
-os.environ.setdefault("STORAGE_ACTIVE_KEY_VERSION", "v1")
-# Tests intentionally exercise mock providers outside "development"; they must
-# opt in explicitly, exactly as a demo deployment would.
-os.environ.setdefault("ALLOW_MOCK_AI_IN_PROD", "true")
+# Tests must not inherit deployment/Compose secrets: ``Settings`` is cached at
+# import time, so an externally supplied single-version key ring would silently
+# replace the rotation fixtures. Install the complete synthetic set before
+# importing any application module.
+_TEST_ENVIRONMENT: dict[str, str] = {
+    "ENVIRONMENT": "testing",
+    "ENCRYPTION_KEYS": json.dumps({"v1": "test-encryption-key-v1", "v2": "test-encryption-key-v2"}),
+    "ENCRYPTION_ACTIVE_KEY_VERSION": "v1",
+    "BLIND_INDEX_KEY": "test-blind-index-key",
+    "AUDIT_HMAC_KEY": "test-audit-hmac-key",
+    "STORAGE_MASTER_KEYS": json.dumps(
+        {"v1": "test-storage-master-key-v1", "v2": "test-storage-master-key-v2"}
+    ),
+    "STORAGE_ACTIVE_KEY_VERSION": "v1",
+    "JWT_SECRET_KEY": "test-jwt-secret-for-hermetic-suite",
+    # Tests intentionally exercise mock providers outside "development"; they
+    # must opt in explicitly, exactly as a demo deployment would.
+    "ALLOW_MOCK_AI_IN_PROD": "true",
+}
+os.environ.update(_TEST_ENVIRONMENT)
 
 import pytest
 from fastapi.testclient import TestClient
