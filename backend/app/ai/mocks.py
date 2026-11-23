@@ -105,7 +105,15 @@ def _ocr(scenario: MockScenario) -> OcrResult:
         status = AIStatus.REVIEW
         score = 0.35
     elif scenario is MockScenario.OCR_MISMATCH:
-        source = {key: ("MISMATCH" if key != "gender" else "female") for key in OCR_FIELD_KEYS}
+        # Keep every extracted field structurally valid so the OCR gate passes;
+        # only data_comparison should detect the difference from the case data.
+        source = {
+            "national_id": "29505011412371",
+            "full_name": "Different Applicant",
+            "date_of_birth": "1994-04-02",
+            "gender": "female",
+            "address": "99 Other Street, Alexandria",
+        }
         status = AIStatus.PASS
 
     return OcrResult(

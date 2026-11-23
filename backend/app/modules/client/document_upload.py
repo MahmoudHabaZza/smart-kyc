@@ -130,6 +130,53 @@ def _inject_failure(point: UploadFailurePoint, wanted: UploadFailurePoint | None
         raise RuntimeError(f"Injected failure at {point.value}.")
 
 
+async def _enforce_total_upload_limit(
+    session: AsyncSession,
+    *,
+    case: VerificationCase,
+    entity: VerificationSession,
+    request: Request,
+) -> None:
+    """Count every attempt that reaches this service, then enforce the hard cap.
+
+    Rate-limited requests never reach this function, so they are excluded by
+    construction. Invalid images are counted before validation, and an over-cap
+    attempt is itself counted before the request is refused.
+    """
+    settings = get_settings()
+    case.id_upload_count += 1
+    await session.flush()
+    if case.id_upload_count <= settings.max_total_id_uploads:
+        return
+
+    code = ErrorCode.TOTAL_UPLOAD_LIMIT_EXCEEDED.value
+    case.id_failure_codes = list(dict.fromkeys([*case.id_failure_codes, code]))
+    await record_request(
+        session,
+        request,
+        action=AuditAction.TOTAL_UPLOAD_LIMIT_EXCEEDED,
+        target_type="verification_case",
+        target_id=case.id,
+        bank_id=entity.bank_id,
+        actor_type=AuditActorType.SYSTEM,
+        metadata={
+            "reason_code": code,
+            "upload_count": case.id_upload_count,
+            "limit": settings.max_total_id_uploads,
+        },
+    )
+    await session.commit()
+    raise AppError(
+        ErrorCode.TOTAL_UPLOAD_LIMIT_EXCEEDED,
+        "The total ID upload limit for this case has been reached.",
+        status_code=409,
+        details={
+            "upload_count": case.id_upload_count,
+            "limit": settings.max_total_id_uploads,
+        },
+    )
+
+
 async def _reject_invalid_upload(
     session: AsyncSession,
     *,
@@ -204,6 +251,8 @@ async def upload_id_document(
             status_code=409,
             details={"case_status": case.status.value},
         )
+
+    await _enforce_total_upload_limit(session, case=case, entity=entity, request=request)
 
     try:
         validated = await validate_image_upload(upload)

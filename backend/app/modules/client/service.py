@@ -20,6 +20,7 @@ from app.modules.audit.service import record_request
 from app.modules.banks.models import Bank
 from app.modules.cases.models import CaseStatus, VerificationCase
 from app.modules.cases.state_machine import transition_case
+from app.modules.client.correction import PersonalInfoCorrection
 from app.modules.client.validation import PersonalInfo, validate_personal_info
 from app.modules.consent.models import Consent
 from app.modules.consent.notices import CONSENT_NOTICE_VERSION, get_notice
@@ -57,6 +58,18 @@ class PersonalInfoOutcome:
     case_status: CaseStatus
     national_id_masked: str
     next_step: str
+
+
+@dataclass(frozen=True)
+class PersonalInfoCorrectionOutcome:
+    """Correction confirmation; before/after values stay encrypted in history."""
+
+    session_id: uuid.UUID
+    case_id: uuid.UUID
+    case_status: CaseStatus
+    national_id_masked: str
+    next_step: str
+    changed_fields: list[str]
 
 
 def mask_national_id(value: str) -> str:
@@ -386,6 +399,144 @@ async def submit_personal_info(
         case_status=case.status,
         national_id_masked=mask_national_id(info.national_id),
         next_step="id_verification",
+    )
+
+
+async def correct_personal_info(
+    session: AsyncSession,
+    *,
+    entity: VerificationSession,
+    payload: dict[str, str],
+    request: Request,
+) -> PersonalInfoCorrectionOutcome:
+    """Validate and encrypt one correction, then restart ID verification."""
+    case = (
+        await session.execute(
+            select(VerificationCase).where(VerificationCase.session_id == entity.id)
+        )
+    ).scalar_one_or_none()
+    if case is None:
+        raise AppError(
+            ErrorCode.SESSION_NOT_READY,
+            "Personal information must be submitted before it can be corrected.",
+            status_code=409,
+        )
+    if case.status is not CaseStatus.RESUBMISSION_REQUIRED:
+        raise AppError(
+            ErrorCode.SESSION_NOT_READY,
+            "Personal information can only be corrected during resubmission.",
+            status_code=409,
+            details={"case_status": case.status.value},
+        )
+
+    settings = get_settings()
+    result = validate_personal_info(
+        payload, min_age_years=settings.min_age_years, today=datetime.now(UTC).date()
+    )
+    if not result.is_valid or result.info is None:
+        issues: list[FieldIssue] = result.issues
+        await record_request(
+            session,
+            request,
+            action=AuditAction.PERSONAL_INFO_REJECTED_VALIDATION,
+            target_type="verification_case",
+            target_id=case.id,
+            bank_id=entity.bank_id,
+            actor_type=AuditActorType.SYSTEM,
+            metadata={"field_codes": [f"{issue.field}:{issue.code.value}" for issue in issues]},
+        )
+        await session.commit()
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            "Personal information failed validation.",
+            details={"errors": [issue.model_dump(mode="json") for issue in issues]},
+        )
+
+    info: PersonalInfo = result.info
+    previous_values = {
+        "full_name": case.full_name,
+        "date_of_birth": case.date_of_birth,
+        "address": case.address,
+        "national_id": case.national_id,
+        "gender": case.gender.value,
+    }
+    corrected_values = {
+        "full_name": info.full_name,
+        "date_of_birth": info.date_of_birth.isoformat(),
+        "address": info.address,
+        "national_id": info.national_id,
+        "gender": info.gender.value,
+    }
+    changed_fields = sorted(
+        field for field in previous_values if previous_values[field] != corrected_values[field]
+    )
+    version = (
+        int(
+            (
+                await session.execute(
+                    select(func.count(PersonalInfoCorrection.id)).where(
+                        PersonalInfoCorrection.case_id == case.id
+                    )
+                )
+            ).scalar_one()
+        )
+        + 1
+    )
+    reason_code = next(
+        (
+            code
+            for code in case.id_failure_codes
+            if code != ErrorCode.TOTAL_UPLOAD_LIMIT_EXCEEDED.value
+        ),
+        "DATA_CORRECTION",
+    )
+
+    # The encrypted history row is flushed by the audit append. Case progress is
+    # written afterwards so the status transition remains the single version bump.
+    session.add(
+        PersonalInfoCorrection(
+            bank_id=entity.bank_id,
+            case_id=case.id,
+            version=version,
+            reason_code=reason_code,
+            changed_fields=changed_fields,
+            previous_values=previous_values,
+            corrected_values=corrected_values,
+        )
+    )
+    await record_request(
+        session,
+        request,
+        action=AuditAction.DATA_CORRECTION_SUBMITTED,
+        target_type="verification_case",
+        target_id=case.id,
+        bank_id=entity.bank_id,
+        actor_type=AuditActorType.SYSTEM,
+        metadata={"version": version, "reason_code": reason_code, "changed_fields": changed_fields},
+    )
+
+    case.full_name = info.full_name
+    case.date_of_birth = info.date_of_birth.isoformat()
+    case.address = info.address
+    case.national_id = info.national_id
+    case.national_id_blind_index = blind_index(info.national_id)
+    case.gender = info.gender
+    case.ocr_data = None
+    case.id_current_stage = None
+    case.id_failure_codes = []
+    case.id_mismatched_fields = []
+
+    # Imported lazily to keep the upload module free of client-service imports.
+    from app.modules.client.document_upload import enqueue_id_verification
+
+    case = await enqueue_id_verification(session, case.id)
+    return PersonalInfoCorrectionOutcome(
+        session_id=entity.id,
+        case_id=case.id,
+        case_status=case.status,
+        national_id_masked=mask_national_id(info.national_id),
+        next_step="id_verification_in_progress",
+        changed_fields=changed_fields,
     )
 
 

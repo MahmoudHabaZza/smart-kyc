@@ -21,7 +21,7 @@ from app.core.time import as_utc
 from app.db.session import get_db_session
 from app.modules.audit.service import record_request
 from app.modules.banks.deps import BankAppContext, get_bank_app_context
-from app.modules.cases.models import CaseStageAttempt, Document, VerificationCase
+from app.modules.cases.models import CaseStageAttempt, CaseStatus, Document, VerificationCase
 from app.modules.client.deps import ClientContext, get_client_session_context
 from app.modules.client.document_upload import (
     recent_upload_error_codes,
@@ -29,6 +29,7 @@ from app.modules.client.document_upload import (
 )
 from app.modules.client.security import create_client_token
 from app.modules.client.service import (
+    correct_personal_info,
     create_bank_session,
     current_step,
     record_consent,
@@ -46,6 +47,8 @@ from app.storage.service import EncryptedFileStore
 
 bank_router = APIRouter(prefix="/bank", tags=["bank"])
 client_router = APIRouter(prefix="/client", tags=["client"])
+
+RequiredAction = Literal["UPLOAD_NEW_ID_IMAGE", "CORRECT_PERSONAL_DATA", "WAIT", "NONE"]
 
 
 class CreateSessionRequest(BaseModel):
@@ -93,6 +96,11 @@ class SessionStatusResponse(BaseModel):
     id_document_uploaded: bool = False
     id_document_version: int | None = None
     last_error_codes: list[str] = Field(default_factory=list)
+    id_current_stage: str | None = None
+    id_failure_codes: list[str] = Field(default_factory=list)
+    id_mismatched_fields: list[str] = Field(default_factory=list)
+    required_action: RequiredAction = "NONE"
+    total_uploads_remaining: int = 0
     expires_at: datetime
     return_url: str | None
 
@@ -133,6 +141,18 @@ class PersonalInfoResponse(BaseModel):
     national_id_masked: str
     next_step: str
     message: str = "Personal information recorded."
+
+
+class PersonalInfoCorrectionResponse(BaseModel):
+    """Correction confirmation; only stable field names are returned."""
+
+    session_id: uuid.UUID
+    case_id: uuid.UUID
+    case_status: str
+    national_id_masked: str
+    next_step: str
+    changed_fields: list[str]
+    message: str = "Personal information corrected and verification restarted."
 
 
 class IdDocumentUploadResponse(BaseModel):
@@ -178,6 +198,27 @@ def get_id_upload_limiter(redis: Redis = Depends(get_redis)) -> FixedWindowLimit
         max_hits=settings.id_upload_max_requests,
         window_seconds=settings.id_upload_window_seconds,
     )
+
+
+def _required_action(case: VerificationCase | None, failure_codes: list[str]) -> RequiredAction:
+    """Map non-sensitive progress to the next client action."""
+    if case is None:
+        return "NONE"
+    if ErrorCode.TOTAL_UPLOAD_LIMIT_EXCEEDED.value in failure_codes:
+        return "NONE"
+    if case.status in {CaseStatus.READY_FOR_ID_VERIFICATION, CaseStatus.RESUBMISSION_REQUIRED}:
+        if any(code.startswith(ErrorCode.DATA_MISMATCH.value) for code in failure_codes):
+            return "CORRECT_PERSONAL_DATA"
+        return "UPLOAD_NEW_ID_IMAGE"
+    if case.status in {
+        CaseStatus.ID_VERIFICATION_IN_PROGRESS,
+        CaseStatus.ID_VERIFICATION_PASSED,
+        CaseStatus.BIOMETRIC_VERIFICATION_PASSED,
+        CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS,
+        CaseStatus.PENDING_MANUAL_REVIEW,
+    }:
+        return "WAIT"
+    return "NONE"
 
 
 @bank_router.post(
@@ -317,6 +358,9 @@ async def get_session_status(
     error_codes = (
         await recent_upload_error_codes(session, target_id=case.id) if case is not None else []
     )
+    failure_codes = list(case.id_failure_codes) if case is not None else []
+    mismatched_fields = list(case.id_mismatched_fields) if case is not None else []
+    upload_count = case.id_upload_count if case is not None else 0
     return SessionStatusResponse(
         session_id=entity.id,
         session_status=entity.status,
@@ -326,6 +370,11 @@ async def get_session_status(
         id_document_uploaded=document is not None,
         id_document_version=document.version if document is not None else None,
         last_error_codes=error_codes,
+        id_current_stage=case.id_current_stage if case is not None else None,
+        id_failure_codes=failure_codes,
+        id_mismatched_fields=mismatched_fields,
+        required_action=_required_action(case, failure_codes),
+        total_uploads_remaining=max(0, settings.max_total_id_uploads - upload_count),
         expires_at=entity.expires_at,
         return_url=entity.return_url,
     )
@@ -397,6 +446,43 @@ async def personal_info(
         case_status=outcome.case_status.value,
         national_id_masked=outcome.national_id_masked,
         next_step=outcome.next_step,
+    )
+
+
+@client_router.post(
+    "/personal-info/correction",
+    response_model=PersonalInfoCorrectionResponse,
+    summary="Correct personal information and restart ID verification",
+)
+async def personal_info_correction(
+    payload: PersonalInfoRequest,
+    request: Request,
+    context: ClientContext = Depends(get_client_session_context),
+    session: AsyncSession = Depends(get_db_session),
+    limiter: FixedWindowLimiter = Depends(get_personal_info_limiter),
+) -> PersonalInfoCorrectionResponse:
+    """Validate a full replacement payload and re-dispatch from resubmission."""
+    entity: VerificationSession = context.verification_session
+    if not await limiter.allow(str(entity.id)):
+        raise AppError(
+            ErrorCode.RATE_LIMITED,
+            "Too many personal-information submissions for this session.",
+            status_code=429,
+        )
+    outcome = await correct_personal_info(
+        session,
+        entity=entity,
+        payload=payload.model_dump(),
+        request=request,
+    )
+    await session.commit()
+    return PersonalInfoCorrectionResponse(
+        session_id=outcome.session_id,
+        case_id=outcome.case_id,
+        case_status=outcome.case_status.value,
+        national_id_masked=outcome.national_id_masked,
+        next_step=outcome.next_step,
+        changed_fields=outcome.changed_fields,
     )
 
 
