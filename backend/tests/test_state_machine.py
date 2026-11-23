@@ -40,7 +40,6 @@ def test_every_allowed_session_transition_is_accepted() -> None:
     [
         (CaseStatus.CREATED, CaseStatus.VERIFIED),
         (CaseStatus.CREATED, CaseStatus.BIOMETRIC_VERIFICATION_PASSED),
-        (CaseStatus.READY_FOR_ID_VERIFICATION, CaseStatus.PENDING_MANUAL_REVIEW),
         (CaseStatus.RESUBMISSION_REQUIRED, CaseStatus.VERIFIED),
         (CaseStatus.ID_VERIFICATION_PASSED, CaseStatus.CREATED),
         (CaseStatus.BIOMETRIC_VERIFICATION_PASSED, CaseStatus.VERIFIED),

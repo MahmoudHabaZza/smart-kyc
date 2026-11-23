@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,9 @@ os.environ.setdefault(
     json.dumps({"v1": "test-storage-master-key-v1", "v2": "test-storage-master-key-v2"}),
 )
 os.environ.setdefault("STORAGE_ACTIVE_KEY_VERSION", "v1")
+# Tests intentionally exercise mock providers outside "development"; they must
+# opt in explicitly, exactly as a demo deployment would.
+os.environ.setdefault("ALLOW_MOCK_AI_IN_PROD", "true")
 
 import pytest
 from fastapi.testclient import TestClient
@@ -137,6 +141,22 @@ def client(
 
 
 @pytest.fixture
+def dispatched_id_verifications(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[uuid.UUID, uuid.UUID]]:
+    """Capture after-commit dispatch instead of contacting a real Redis broker."""
+    calls: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+    def fake_dispatch(bank_id: uuid.UUID, case_id: uuid.UUID) -> None:
+        calls.append((bank_id, case_id))
+
+    from app.modules.client import document_upload
+
+    monkeypatch.setattr(document_upload, "dispatch_id_verification", fake_dispatch)
+    return calls
+
+
+@pytest.fixture
 def document_store(tmp_path: Path) -> EncryptedFileStore:
     """Per-test encrypted store rooted in a temporary directory."""
     return EncryptedFileStore(LocalFileSystemStorage(tmp_path / "documents"))
@@ -148,6 +168,7 @@ def api_client(
     session_factory: async_sessionmaker[AsyncSession],
     fake_redis: FakeRedis,
     document_store: EncryptedFileStore,
+    dispatched_id_verifications: list[tuple[uuid.UUID, uuid.UUID]],
 ) -> Iterator[TestClient]:
     """API client wired to the test database and the in-memory Redis double."""
 

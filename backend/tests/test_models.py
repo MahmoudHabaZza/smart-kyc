@@ -19,6 +19,7 @@ from app.modules.cases.models import VerificationCase
 from tests.conftest import assert_platform_managed_model
 
 EXPECTED_TENANT_TABLES = {
+    "ai_scenario_overrides",
     "verification_sessions",
     "consents",
     "verification_cases",
