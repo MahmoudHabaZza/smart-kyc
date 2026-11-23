@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 
 from app import __version__
+from app.ai.registry import warm_up_providers
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.core.health import router as health_router
@@ -28,6 +29,9 @@ log = get_logger(__name__)
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Initialise shared clients on startup and release them on shutdown."""
     configure_logging(settings)
+    # Fail startup on a refused mock provider or bad registry entry before any
+    # request can dispatch AI work. Cached once per API process.
+    warm_up_providers()
     app.state.redis = Redis.from_url(settings.redis_url, decode_responses=True)
     log.info("api.started", environment=settings.environment, version=__version__)
     try:

@@ -101,10 +101,16 @@ async def record_stage_result(
     score: float,
     status: AIStatus,
     indicators: dict[str, Any],
+    provider_name: str = "unknown",
+    provider_version: str = "unknown",
+    duration_ms: float = 0.0,
+    error_code: str | None = None,
+    attempt_number: int | None = None,
 ) -> StageResult:
     """Append a scored stage result tagged with the current attempt number."""
     retry_stage = _map_stage_to_retry(stage)
-    attempt_number = max(await attempts_for(session, case, retry_stage), 1)
+    if attempt_number is None:
+        attempt_number = max(await attempts_for(session, case, retry_stage), 1)
     result = StageResult(
         case_id=case.id,
         stage=stage,
@@ -112,6 +118,10 @@ async def record_stage_result(
         status=status,
         indicators=indicators,
         attempt_number=attempt_number,
+        provider_name=provider_name,
+        provider_version=provider_version,
+        duration_ms=duration_ms,
+        error_code=error_code,
     )
     session.add(result)
     await session.flush()

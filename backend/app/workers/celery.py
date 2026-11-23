@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from celery import Celery
+from celery.signals import worker_ready
 
+from app.ai.registry import warm_up_providers
 from app.core.config import get_settings
 
 settings = get_settings()
@@ -25,6 +27,12 @@ celery_app.conf.update(
     timezone="UTC",
     enable_utc=True,
     worker_prefetch_multiplier=1,
+    # Heavy AI work is isolated on its own queue so it scales independently.
+    task_routes={
+        "app.workers.tasks.run_id_verification": {"queue": "ai"},
+    },
+    task_soft_time_limit=settings.ai_task_soft_time_limit_seconds,
+    task_time_limit=settings.ai_task_time_limit_seconds,
     beat_schedule={
         "expire-stale-sessions": {
             "task": "app.workers.tasks.expire_stale_sessions",
@@ -36,3 +44,9 @@ celery_app.conf.update(
         },
     },
 )
+
+
+@worker_ready.connect
+def _warm_up_ai_providers(**_kwargs: object) -> None:
+    """Load and cache provider state once when each worker process starts."""
+    warm_up_providers()

@@ -12,6 +12,7 @@ ALLOWED_CASE_TRANSITIONS: dict[CaseStatus, frozenset[CaseStatus]] = {
             CaseStatus.ID_VERIFICATION_IN_PROGRESS,
             CaseStatus.ID_VERIFICATION_PASSED,
             CaseStatus.RESUBMISSION_REQUIRED,
+            CaseStatus.PENDING_MANUAL_REVIEW,
             CaseStatus.REJECTED,
         }
     ),
@@ -19,6 +20,7 @@ ALLOWED_CASE_TRANSITIONS: dict[CaseStatus, frozenset[CaseStatus]] = {
         {
             CaseStatus.ID_VERIFICATION_PASSED,
             CaseStatus.RESUBMISSION_REQUIRED,
+            CaseStatus.PENDING_MANUAL_REVIEW,  # NFR-12 fail-safe, never auto-approve
             CaseStatus.REJECTED,
         }
     ),
@@ -29,6 +31,7 @@ ALLOWED_CASE_TRANSITIONS: dict[CaseStatus, frozenset[CaseStatus]] = {
             CaseStatus.READY_FOR_ID_VERIFICATION,
             CaseStatus.ID_VERIFICATION_IN_PROGRESS,
             CaseStatus.RESUBMISSION_REQUIRED,
+            CaseStatus.PENDING_MANUAL_REVIEW,
             CaseStatus.REJECTED,
         }
     ),
@@ -36,6 +39,7 @@ ALLOWED_CASE_TRANSITIONS: dict[CaseStatus, frozenset[CaseStatus]] = {
         {
             CaseStatus.BIOMETRIC_VERIFICATION_PASSED,
             CaseStatus.RESUBMISSION_REQUIRED,
+            CaseStatus.PENDING_MANUAL_REVIEW,
             CaseStatus.REJECTED,
         }
     ),
@@ -43,6 +47,7 @@ ALLOWED_CASE_TRANSITIONS: dict[CaseStatus, frozenset[CaseStatus]] = {
         {
             CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS,
             CaseStatus.RESUBMISSION_REQUIRED,
+            CaseStatus.PENDING_MANUAL_REVIEW,
             CaseStatus.REJECTED,
         }
     ),

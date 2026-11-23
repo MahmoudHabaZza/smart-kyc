@@ -87,6 +87,6 @@ module = ["celery.*", "structlog.*", "alembic.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-# Celery's shipped types mark @task as untyped; the task bodies themselves are typed.
-module = ["app.workers.tasks"]
+# Celery's shipped types mark @task/signals as untyped; the bodies are typed.
+module = ["app.workers.celery", "app.workers.tasks"]
 disable_error_code = ["untyped-decorator"]

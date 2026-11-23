@@ -126,6 +126,14 @@ class StageResult(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
     )
     indicators: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     attempt_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    provider_name: Mapped[str] = mapped_column(
+        String(100), nullable=False, default="unknown", server_default="unknown"
+    )
+    provider_version: Mapped[str] = mapped_column(
+        String(100), nullable=False, default="unknown", server_default="unknown"
+    )
+    duration_ms: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class Document(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):

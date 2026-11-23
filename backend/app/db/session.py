@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.core.config import get_settings
 from app.db import tenancy as _tenancy  # noqa: F401  # registers the ORM tenant guards
+from app.db import transaction as _transaction  # noqa: F401  # registers after-commit hooks
 
 settings = get_settings()
 

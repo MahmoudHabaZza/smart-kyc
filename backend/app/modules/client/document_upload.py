@@ -26,6 +26,7 @@ from app.core.enums import (
 from app.core.errors import AppError, ErrorCode
 from app.core.logging import get_logger
 from app.db.tenancy import platform_scope, require_bank_id
+from app.db.transaction import queue_after_commit
 from app.modules.audit.models import AuditLog
 from app.modules.audit.service import record_request
 from app.modules.cases.models import CaseStatus, Document, VerificationCase
@@ -64,19 +65,31 @@ class UploadOutcome:
     next_step: str
 
 
-async def enqueue_id_verification(session: AsyncSession, case_id: uuid.UUID) -> VerificationCase:
-    """Step 5 hook: log and mark the case in progress.
+def dispatch_id_verification(bank_id: uuid.UUID, case_id: uuid.UUID) -> None:
+    """Send IDs only to the dedicated AI queue after the upload commits."""
+    # Imported lazily so API startup does not import the worker task registry.
+    from app.workers.tasks import run_id_verification
 
-    Step 6 replaces the body with a real Celery pipeline dispatch; callers do
-    not need to change. Status transition happens here so it remains part of
-    the same database transaction as the upload.
+    run_id_verification.apply_async(args=[str(bank_id), str(case_id)], queue="ai")
+
+
+async def enqueue_id_verification(session: AsyncSession, case_id: uuid.UUID) -> VerificationCase:
+    """Mark the case in progress and queue the pipeline after commit.
+
+    Callers are unchanged from Step 5. Loading under ``platform_scope`` makes the
+    hook usable from any caller; the bank is always taken from the case row.
+    If the surrounding transaction rolls back, the after-commit callback is
+    discarded and no task is dispatched.
     """
     log.info("hook.enqueue_id_verification", case_id=str(case_id))
-    case = await session.get(VerificationCase, case_id)
+    with platform_scope():
+        case = await session.get(VerificationCase, case_id)
     if case is None:
         raise AppError(ErrorCode.NOT_FOUND, "Verification case not found.", status_code=404)
     transition_case(case, CaseStatus.ID_VERIFICATION_IN_PROGRESS)
     await session.flush()
+    bank_id = case.bank_id
+    queue_after_commit(session, lambda: dispatch_id_verification(bank_id, case_id))
     return case
 
 
