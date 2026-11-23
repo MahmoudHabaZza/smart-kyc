@@ -220,36 +220,84 @@ virtual environment.
 ## Step 6.1 — Housekeeping
 
 - Commits:
-  - `fix(step-6.1): make legacy enum migration safe on fresh PostgreSQL`
-    (this commit)
+  - `af508e4` `fix(step-6.1): make legacy enum migration safe on fresh PostgreSQL`
+  - `d5925f4` `test(step-6.2): isolate pytest secrets from Compose environment`
+    (recorded in the Step 6.2 section; part of the overall housekeeping sequence)
+  - `d5b1402` `feat(step-6.1): add ID portrait provider operation`
+  - `81cb498` `feat(step-6.1): add stuck-case redispatch watchdog`
+  - `docs(step-6.1): document housekeeping evidence and timeout limits` (this commit)
 - Tag: no new tag; `step-6-ai-pipeline` remains on the Step 6 commit `1220484`.
-- Alembic migrations involved: `c7f3a9b12e64`, `f4a7c2e9b1d8`, `6a1c4d8e2b7f`
-- Tests after housekeeping: **291 passed**
+- Alembic migrations involved: `c7f3a9b12e64`, `f4a7c2e9b1d8`, `6a1c4d8e2b7f`,
+  `c9e2a4b7d6f1`, `b3f8d5a1c7e2`
+- Tests after housekeeping: **303 passed**
 - Quality gates: `ruff check .` passed, `ruff format --check .` passed
-  (134 files), `mypy app` passed (98 source files).
-- Docker verification:
+  (137 files), `mypy app` passed (98 source files).
+- Docker/PostgreSQL verification:
   - Removed stale `smart-kyc-redis-1` and `smart-kyc-postgres-1` containers
     that held `127.0.0.1:6379` and `127.0.0.1:5432`; their volumes were kept.
   - Rebuilt/recreated the `smart-ekyc` `api`, `worker`, `ai_worker` and `beat`
-    services; all six services are up.
-  - Fresh database now migrates to `6a1c4d8e2b7f (head)` and `alembic check`
-    reports no new upgrade operations; API health reports both database and
-    Redis as `ok`.
-  - Temporary database `kyc_migration_fix` used for a full upgrade/downgrade/
-    upgrade verification was dropped.
+    services; all six services are up and API health reports database and Redis
+    as `ok`.
+  - Temporary database `kyc_migration_fix` was used for the first full
+    upgrade/downgrade/upgrade cycle after `af508e4`; temporary database
+    `kyc_migration_step61` was used for the full cycle through `b3f8d5a1c7e2`
+    with the local Alembic files, then dropped.
+  - The final cycle was `upgrade head` → `alembic check` → `downgrade base` →
+    `upgrade head` → `alembic check`, ending at `b3f8d5a1c7e2 (head)` with
+    `No new upgrade operations detected.` after both upgrades.
+- Step 6 §0.c evidence (quoted verbatim from the Step 5.1 record):
+  > - Platform mock tables: `docs/data-ownership.md` ("Future mock services")
+  >   plus `tests/conftest.py::assert_platform_managed_model` and
+  >   `tests/test_models.py::test_platform_managed_helper_enforces_the_future_mock_table_rule`.
+  > - Required startup keys: `tests/test_hardening.py` tests cover encryption,
+  >   national-ID HMAC (`BLIND_INDEX_KEY`), audit HMAC (`AUDIT_HMAC_KEY`) and
+  >   storage master keys, including missing/placeholder/reused values and
+  >   clean-process import of `app.main`.
+  > - Audit chain: `tests/test_audit.py::test_verify_chain_detects_tampering_and_reports_the_sequence`
+  >   and `tests/test_audit.py::test_concurrent_appends_do_not_fork_the_chain`.
 - Decisions not in the prompt:
+  - Housekeeping 0a needed no new platform tables: the future government/blacklist
+    mock rule, startup key refusal and audit-chain invariants were already
+    implemented and tested; this section quotes that evidence verbatim so the
+    Step 6 prerequisite is explicit rather than implicit.
   - PostgreSQL forbids using an enum value added by an earlier Alembic revision
     until that revision's transaction commits. Because one `upgrade head`
     command runs all revisions in one transaction, `f4a7c2e9b1d8` casts
     `documents.kind` to `text` before rewriting `id_image` to `id_front`, then
-    rebuilds the enum from its complete definition.
-  - The migration downgrade behaviour is unchanged: legacy label restoration
-    does not convert valid `id_front` rows back to `id_image`.
+    rebuilds the enum from its complete definition. The downgrade still keeps
+    the legacy label without rewriting valid `id_front` rows.
+  - The watchdog scans platform-wide for stale `ID_VERIFICATION_IN_PROGRESS`
+    and `AUTOMATED_VERIFICATION_IN_PROGRESS` cases, then commits each case in
+    its own `tenant_scope(bank_id)`. Defaults are `STUCK_CASE_AFTER_SECONDS=300`,
+    `STUCK_CASE_SCAN_SECONDS=60.0` and `MAX_CASE_REDISPATCHES=2`. Exhausting the
+    limit moves the case to `PENDING_MANUAL_REVIEW` with
+    `AI_PROCESSING_FAILURE`; audits use `case.redispatch_queued` and
+    `case.redispatch_limit_exceeded`.
+  - `b3f8d5a1c7e2` backfills `redispatch_count` with a server default and then
+    drops the default so new rows rely on the ORM default. The portrait enum
+    migration `c9e2a4b7d6f1` retains the new label on downgrade.
+  - Housekeeping 0c reverses Step 6's no-portrait decision:
+    `DocumentKind.ID_PORTRAIT` is a new encrypted document kind,
+    `PortraitExtractionResult.portrait_jpeg` is the only image-bearing result
+    field, and `invoke_ai(..., operation="extract_id_portrait")` selects that
+    result shape. JPEG bytes are base64 in JSON dumps and never copied into
+    indicators, audit metadata or stage telemetry. The mock crop is generated
+    deterministically with Pillow.
+  - `docs/ai-provider-guide.md` now warns that `asyncio.wait_for` cannot kill a
+    running sync thread: real CPU-bound providers need Celery hard limits with
+    prefork isolation and must not hold global locks across inference.
+  - The API container image still contained the pre-housekeeping Alembic files
+    during the first temporary-database cycle, so the authoritative final cycle
+    used the local virtual environment's Alembic and connected to the same
+    PostgreSQL container. No credential was printed; the URL was built from the
+    local `.env` value in-process.
   - The local PostgreSQL role password was synchronized with the Compose
     environment inside the existing volume; no credential source file was
     changed and no secret was logged.
-  - No new settings or migrations were introduced by this housekeeping fix.
-- Open TODOs: unchanged from Step 6.
+  - Earlier visible housekeeping commits were not amended or reworded; they are
+    referenced by their existing hashes.
+- Open TODOs: Step 7 ID verification stages, correction endpoint, re-upload cap,
+  per-bank thresholds and their migrations.
 
 ## Step 6.2 — Housekeeping
 

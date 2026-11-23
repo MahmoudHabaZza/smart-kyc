@@ -64,6 +64,14 @@ force-kill a thread). Celery's soft/hard limits are only a backstop. Stable
 wrapper error codes are `AI_TIMEOUT`, `AI_EXCEPTION`, `AI_INVALID_RESULT` and
 `AI_INVALID_IMAGE_INPUT`.
 
+> **Warning for real providers:** `asyncio.wait_for` cannot kill a running
+> synchronous thread. A timed-out CPU-bound call keeps consuming CPU until it
+> returns. Real CPU-bound providers must therefore run under Celery's hard time
+> limits in isolated prefork workers, and must never hold global locks across
+> inference: a hard-killed process can leave such a lock locked forever. The
+> current deterministic mock provider is I/O-light and does not need this
+> isolation, but a production provider must satisfy it before registration.
+
 ## Provider registry and warm-up
 
 `ProviderRegistry` keeps one provider instance per component for the life of a
