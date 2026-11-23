@@ -41,6 +41,11 @@ def _rebuild_enum(values: tuple[str, ...], temporary_name: str) -> None:
 
 def upgrade() -> None:
     """Fold legacy rows into ``id_front`` and drop the obsolete enum label."""
+    # PostgreSQL forbids using an enum value added in an earlier migration until
+    # that migration's transaction commits. Alembic runs all revisions of one
+    # ``upgrade`` command in a single transaction, so operate on text here and
+    # rebuild the enum from its full definition below.
+    op.execute("ALTER TABLE documents ALTER COLUMN kind TYPE text")
     op.execute("UPDATE documents SET kind = 'id_front' WHERE kind = 'id_image'")
     _rebuild_enum(_KEPT_VALUES, "document_kind_step51")
 

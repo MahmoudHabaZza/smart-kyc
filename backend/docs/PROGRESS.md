@@ -216,3 +216,37 @@ virtual environment.
 - Open TODOs: register real ID/biometric stages in later steps; add real
   provider implementations beyond `mock`; add reviewer/manual-decision APIs and
   bank callback delivery.
+
+## Step 6.1 — Housekeeping
+
+- Commits:
+  - `fix(step-6.1): make legacy enum migration safe on fresh PostgreSQL`
+    (this commit)
+- Tag: no new tag; `step-6-ai-pipeline` remains on the Step 6 commit `1220484`.
+- Alembic migrations involved: `c7f3a9b12e64`, `f4a7c2e9b1d8`, `6a1c4d8e2b7f`
+- Tests after housekeeping: **291 passed**
+- Quality gates: `ruff check .` passed, `ruff format --check .` passed
+  (134 files), `mypy app` passed (98 source files).
+- Docker verification:
+  - Removed stale `smart-kyc-redis-1` and `smart-kyc-postgres-1` containers
+    that held `127.0.0.1:6379` and `127.0.0.1:5432`; their volumes were kept.
+  - Rebuilt/recreated the `smart-ekyc` `api`, `worker`, `ai_worker` and `beat`
+    services; all six services are up.
+  - Fresh database now migrates to `6a1c4d8e2b7f (head)` and `alembic check`
+    reports no new upgrade operations; API health reports both database and
+    Redis as `ok`.
+  - Temporary database `kyc_migration_fix` used for a full upgrade/downgrade/
+    upgrade verification was dropped.
+- Decisions not in the prompt:
+  - PostgreSQL forbids using an enum value added by an earlier Alembic revision
+    until that revision's transaction commits. Because one `upgrade head`
+    command runs all revisions in one transaction, `f4a7c2e9b1d8` casts
+    `documents.kind` to `text` before rewriting `id_image` to `id_front`, then
+    rebuilds the enum from its complete definition.
+  - The migration downgrade behaviour is unchanged: legacy label restoration
+    does not convert valid `id_front` rows back to `id_image`.
+  - The local PostgreSQL role password was synchronized with the Compose
+    environment inside the existing volume; no credential source file was
+    changed and no secret was logged.
+  - No new settings or migrations were introduced by this housekeeping fix.
+- Open TODOs: unchanged from Step 6.
