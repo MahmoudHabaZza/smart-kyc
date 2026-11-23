@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextvars import Token
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.context import MockContext, reset_mock_context, set_mock_context
 from app.ai.results import AIComponent, AiResult, error_result
-from app.ai.scenario_store import get_override
+from app.ai.scenario_store import ALL_COMPONENTS, get_override
 from app.ai.scenarios import parse_scenario
 from app.core.config import get_settings
 from app.core.enums import AIStatus, AuditAction, AuditActorType, RetryStage, StageType
@@ -27,12 +27,40 @@ from app.modules.cases.service import (
     register_failure,
     transition_case_status,
 )
+from app.storage.service import EncryptedFileStore
 
 log = get_logger(__name__)
 
 AI_PROCESSING_FAILURE = "AI_PROCESSING_FAILURE"
 FAIL_SAFE_STATUS = CaseStatus.PENDING_MANUAL_REVIEW
 _TERMINAL_STATUSES = frozenset({CaseStatus.VERIFIED, CaseStatus.REJECTED})
+
+# Stage-specific audit events for Step 7. Step 6's generic events are still
+# emitted so existing consumers and tests remain valid; only registered ID
+# stages (``Stage.id_stage``) emit these additional events.
+_STAGE_AUDIT_ACTIONS: dict[StageType, tuple[AuditAction, AuditAction]] = {
+    StageType.IMAGE_QUALITY: (
+        AuditAction.IMAGE_QUALITY_PASSED,
+        AuditAction.IMAGE_QUALITY_FAILED,
+    ),
+    StageType.OCR_EXTRACTION: (AuditAction.OCR_PASSED, AuditAction.OCR_FAILED),
+    StageType.DATA_COMPARISON: (
+        AuditAction.DATA_COMPARISON_PASSED,
+        AuditAction.DATA_COMPARISON_MISMATCH,
+    ),
+    StageType.FORGERY_DETECTION: (
+        AuditAction.FORGERY_CHECK_PASSED,
+        AuditAction.FORGERY_CHECK_SUSPICIOUS,
+    ),
+    StageType.PORTRAIT_EXTRACTION: (
+        AuditAction.PORTRAIT_EXTRACTED,
+        AuditAction.PORTRAIT_NOT_FOUND,
+    ),
+    StageType.ID_RESULT: (
+        AuditAction.ID_VERIFICATION_PASSED,
+        AuditAction.ID_VERIFICATION_MANUAL_REVIEW,
+    ),
+}
 
 
 class InfrastructureError(Exception):
@@ -66,6 +94,9 @@ class StageOutcome:
     result: AiResult
     error_codes: tuple[str, ...] = ()
     reason_code: str | None = None
+    # A stage may own its retry counter (data comparison does) and opt out of
+    # the generic increment to avoid double-counting one failure.
+    consume_retry: bool = True
 
 
 @dataclass(frozen=True)
@@ -75,6 +106,11 @@ class StageContext:
     case: VerificationCase
     bank_id: uuid.UUID
     attempt_number: int
+    session: AsyncSession
+    store: EncryptedFileStore | None = None
+    # Per-run scratch space for non-PII stage hand-offs (for example the OCR
+    # snapshot consumed by data comparison). Never logged or persisted directly.
+    state: dict[str, Any] = field(default_factory=dict)
 
 
 StageFn = Callable[[StageContext], Awaitable[StageOutcome]]
@@ -85,7 +121,7 @@ class Stage:
     """One registered pipeline step."""
 
     name: StageType
-    component: AIComponent
+    component: AIComponent | None
     allowed_entry_status: CaseStatus
     run: StageFn
     passed_status: CaseStatus | None = None
@@ -93,6 +129,9 @@ class Stage:
     retry_stage: RetryStage | None = None
     manual_review_status: CaseStatus = FAIL_SAFE_STATUS
     rejected_status: CaseStatus = CaseStatus.REJECTED
+    # Step 7 stages emit the named ID audit events; generic Step 6 stages do
+    # not, so existing consumers see an unchanged event stream.
+    id_stage: bool = False
 
 
 @dataclass(frozen=True)
@@ -136,14 +175,15 @@ async def _write_fail_safe(
     case: VerificationCase,
     bank_id: uuid.UUID,
     stage: StageType,
-    component: AIComponent,
+    component: AIComponent | None,
     attempt_number: int,
     error_code: str,
     audit_action: AuditAction = AuditAction.AI_STAGE_FAILED,
 ) -> CaseStatus:
     """Persist an ERROR stage result and move the case to manual review."""
+    resolved_component = component or AIComponent.IMAGE_QUALITY
     synthetic = error_result(
-        component,
+        resolved_component,
         provider_name="pipeline",
         provider_version="1.0.0",
         duration_ms=0.0,
@@ -182,14 +222,22 @@ async def _write_fail_safe(
             "error_code": error_code,
         },
     )
+    # Audit and stage-result writes have flushed already; changing progress now
+    # keeps the optimistic-lock bump in the status transition below.
+    case.id_current_stage = stage.value
+    case.id_failure_codes = [error_code]
+    case.id_mismatched_fields = []
     return await _transition(session, case, FAIL_SAFE_STATUS)
 
 
 class PipelineRunner:
     """Execute registered stages, persist telemetry and apply transitions."""
 
-    def __init__(self, stages: Sequence[Stage] = ()) -> None:
+    def __init__(
+        self, stages: Sequence[Stage] = (), *, store: EncryptedFileStore | None = None
+    ) -> None:
         self._stages = tuple(stages)
+        self._store = store
 
     async def run(
         self, session: AsyncSession, *, bank_id: uuid.UUID, case_id: uuid.UUID
@@ -197,6 +245,7 @@ class PipelineRunner:
         async with case_tenant_scope(session, bank_id, case_id) as case:
             executed = 0
             final_status = case.status
+            state: dict[str, Any] = {}
 
             if not self._stages:
                 if case.status is CaseStatus.ID_VERIFICATION_IN_PROGRESS:
@@ -217,7 +266,7 @@ class PipelineRunner:
                     session,
                     bank_id=bank_id,
                     case_id=case_id,
-                    component=stage.component.value,
+                    component=stage.component.value if stage.component else ALL_COMPONENTS,
                 )
                 default_scenario = parse_scenario(get_settings().ai_default_mock_scenario)
                 scenario_token: Token[MockContext | None] = set_mock_context(
@@ -234,6 +283,7 @@ class PipelineRunner:
                         stage=stage,
                         attempt_number=attempt_number,
                         retry_stage=retry_stage,
+                        state=state,
                     )
                     executed += 1
                 finally:
@@ -259,7 +309,17 @@ class PipelineRunner:
         stage: Stage,
         attempt_number: int,
         retry_stage: RetryStage,
+        state: dict[str, Any],
     ) -> CaseStatus:
+        if stage.id_stage:
+            await self._audit_case(
+                session,
+                action=AuditAction.ID_STAGE_STARTED,
+                case=case,
+                bank_id=bank_id,
+                stage=stage.name,
+                attempt_number=attempt_number,
+            )
         await self._audit_stage(
             session,
             action=AuditAction.AI_STAGE_STARTED,
@@ -270,14 +330,21 @@ class PipelineRunner:
         )
         try:
             outcome = await stage.run(
-                StageContext(case=case, bank_id=bank_id, attempt_number=attempt_number)
+                StageContext(
+                    case=case,
+                    bank_id=bank_id,
+                    attempt_number=attempt_number,
+                    session=session,
+                    store=self._store,
+                    state=state,
+                )
             )
-            if outcome.result.component is not stage.component:
+            if stage.component is not None and outcome.result.component is not stage.component:
                 msg = "Stage result component does not match the registered stage."
                 raise ValueError(msg)
         except InfrastructureError as exc:
             exc.stage = exc.stage or stage.name
-            exc.component = exc.component or stage.component
+            exc.component = exc.component or stage.component or AIComponent.IMAGE_QUALITY
             await session.rollback()
             raise
         except Exception as exc:
@@ -315,11 +382,28 @@ class PipelineRunner:
             attempt_number=attempt_number,
         )
 
+        exhausted = False
+        if outcome.kind is StageOutcomeKind.RETRY_REQUIRED and outcome.consume_retry:
+            exhausted = await register_failure(session, case, retry_stage)
+
+        if outcome.kind is StageOutcomeKind.PASSED:
+            failure_codes: list[str] = []
+            mismatched_fields: list[str] = []
+        else:
+            codes = list(outcome.error_codes)
+            if not codes and outcome.reason_code is not None:
+                codes = [outcome.reason_code]
+            if not codes:
+                codes = [AI_PROCESSING_FAILURE]
+            failure_codes = list(dict.fromkeys(codes))
+            candidate_fields = state.get("mismatched_fields", [])
+            mismatched_fields = list(candidate_fields) if isinstance(candidate_fields, list) else []
+            state.pop("mismatched_fields", None)
+
         if outcome.kind is StageOutcomeKind.PASSED:
             target = stage.passed_status
             action = AuditAction.AI_STAGE_COMPLETED
         elif outcome.kind is StageOutcomeKind.RETRY_REQUIRED:
-            exhausted = await register_failure(session, case, retry_stage)
             target = (
                 stage.rejected_status
                 if exhausted
@@ -348,9 +432,54 @@ class PipelineRunner:
             attempt_number=attempt_number,
             outcome=outcome,
         )
+
+        if stage.id_stage:
+            pass_action, fail_action = _STAGE_AUDIT_ACTIONS[stage.name]
+            await self._audit_case(
+                session,
+                action=pass_action if outcome.kind is StageOutcomeKind.PASSED else fail_action,
+                case=case,
+                bank_id=bank_id,
+                stage=stage.name,
+                attempt_number=attempt_number,
+                failure_codes=failure_codes,
+                mismatched_fields=mismatched_fields,
+            )
+
+        # Every audit append flushes. Writing progress last keeps the status
+        # transition as the single optimistic-lock version bump for this stage.
+        case.id_current_stage = stage.name.value
+        case.id_failure_codes = failure_codes
+        case.id_mismatched_fields = mismatched_fields
+
         if target is None:
+            # A non-passing stage must always stop the ordered pipeline.
+            if outcome.kind is not StageOutcomeKind.PASSED:
+                return await _transition(session, case, FAIL_SAFE_STATUS)
+            await session.flush()
             return case.status
-        return await _transition(session, case, target)
+        final_status = await _transition(session, case, target)
+        if stage.id_stage and final_status in {
+            CaseStatus.RESUBMISSION_REQUIRED,
+            CaseStatus.PENDING_MANUAL_REVIEW,
+            CaseStatus.REJECTED,
+        }:
+            routing_action = (
+                AuditAction.ID_VERIFICATION_RESUBMISSION_REQUIRED
+                if final_status is CaseStatus.RESUBMISSION_REQUIRED
+                else AuditAction.ID_VERIFICATION_MANUAL_REVIEW
+            )
+            await self._audit_case(
+                session,
+                action=routing_action,
+                case=case,
+                bank_id=bank_id,
+                stage=stage.name,
+                attempt_number=attempt_number,
+                failure_codes=failure_codes,
+                mismatched_fields=mismatched_fields,
+            )
+        return final_status
 
     async def _fail_safe(
         self,
@@ -368,7 +497,7 @@ class PipelineRunner:
                 case=case,
                 bank_id=bank_id,
                 stage=stage.name,
-                component=stage.component,
+                component=stage.component or AIComponent.IMAGE_QUALITY,
                 attempt_number=attempt_number,
                 error_code="STAGE_CRASH",
             )
@@ -381,7 +510,9 @@ class PipelineRunner:
                 exception_type=type(exc).__name__,
             )
             raise InfrastructureError(
-                "fail-safe transition failed", stage=stage.name, component=stage.component
+                "fail-safe transition failed",
+                stage=stage.name,
+                component=stage.component or AIComponent.IMAGE_QUALITY,
             ) from exc
 
     @staticmethod
@@ -404,6 +535,34 @@ class PipelineRunner:
                 metadata["reason_code"] = outcome.reason_code
             if outcome.error_codes:
                 metadata["error_codes"] = list(outcome.error_codes)
+        await record(
+            session,
+            action=action.value,
+            target_type="verification_case",
+            target_id=case.id,
+            bank_id=bank_id,
+            actor_type=AuditActorType.SYSTEM,
+            metadata=metadata,
+        )
+
+    @staticmethod
+    async def _audit_case(
+        session: AsyncSession,
+        *,
+        action: AuditAction,
+        case: VerificationCase,
+        bank_id: uuid.UUID,
+        stage: StageType,
+        attempt_number: int,
+        failure_codes: Sequence[str] = (),
+        mismatched_fields: Sequence[str] = (),
+    ) -> None:
+        """Emit a named Step 7 case event with metadata that never holds PII."""
+        metadata: dict[str, Any] = {"stage": stage.value, "attempt": attempt_number}
+        if failure_codes:
+            metadata["error_codes"] = list(failure_codes)
+        if mismatched_fields:
+            metadata["mismatched_fields"] = list(mismatched_fields)
         await record(
             session,
             action=action.value,
@@ -448,8 +607,3 @@ async def apply_infrastructure_fail_safe(
             attempt_number=attempt_number,
             error_code=AI_PROCESSING_FAILURE,
         )
-
-
-# Step 7 registers the real ID stages here. Keeping this empty in Step 6 ships
-# the queue, dispatch and runner framework without business decision logic.
-ID_VERIFICATION_STAGES: tuple[Stage, ...] = ()

@@ -28,9 +28,9 @@ from app.modules.sessions.service import expire_stale_sessions
 from app.storage.cleanup import delete_orphaned_files
 from app.storage.deps import get_document_store
 from app.workers.celery import celery_app
+from app.workers.id_stages import ID_VERIFICATION_STAGES
 from app.workers.pipeline import (
     AI_PROCESSING_FAILURE,
-    ID_VERIFICATION_STAGES,
     InfrastructureError,
     PipelineRunner,
     apply_infrastructure_fail_safe,
@@ -65,7 +65,7 @@ def process_case(bank_id: str, case_id: str) -> str:
 async def _run_id_verification(bank_id: uuid.UUID, case_id: uuid.UUID) -> str:
     """Execute the registered ID stages inside one database transaction."""
     async with SessionFactory() as session:
-        runner = PipelineRunner(ID_VERIFICATION_STAGES)
+        runner = PipelineRunner(ID_VERIFICATION_STAGES, store=get_document_store())
         summary = await runner.run(session, bank_id=bank_id, case_id=case_id)
         # The tenant context must still be active when the ORM flushes pending
         # tenant-owned rows at commit time.

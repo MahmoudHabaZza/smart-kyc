@@ -44,9 +44,9 @@ from app.modules.client.document_upload import (
 from app.modules.sessions.models import SessionStatus, VerificationSession
 from app.workers import tasks
 from app.workers.celery import celery_app
+from app.workers.id_stages import ID_VERIFICATION_STAGES
 from app.workers.pipeline import (
     AI_PROCESSING_FAILURE,
-    ID_VERIFICATION_STAGES,
     InfrastructureError,
     PipelineRunner,
     Stage,
@@ -172,8 +172,16 @@ async def _audit_rows(
 # --- Runner basics -----------------------------------------------------------
 
 
-async def test_no_id_stages_are_registered_in_step_6() -> None:
-    assert ID_VERIFICATION_STAGES == ()
+async def test_id_stages_are_registered_only_in_the_step_7_module() -> None:
+    """Step 7 owns the real stage list; the generic runner stays reusable."""
+    assert [stage.name for stage in ID_VERIFICATION_STAGES] == [
+        StageType.IMAGE_QUALITY,
+        StageType.OCR_EXTRACTION,
+        StageType.DATA_COMPARISON,
+        StageType.FORGERY_DETECTION,
+        StageType.PORTRAIT_EXTRACTION,
+        StageType.ID_RESULT,
+    ]
 
 
 async def test_runner_executes_stages_in_order_and_persists_telemetry(
@@ -650,12 +658,31 @@ def test_final_infrastructure_retry_fails_safe(monkeypatch: pytest.MonkeyPatch) 
     )
 
 
-async def test_empty_stage_task_commits_the_unchanged_status(
+async def test_task_commits_the_runner_result_inside_the_case_tenant_scope(
     monkeypatch: pytest.MonkeyPatch,
     session_factory: async_sessionmaker[AsyncSession],
     seeded: dict[str, Any],
 ) -> None:
+    class FakeRunner:
+        def __init__(self, stages: object, *, store: object = None) -> None:
+            assert stages is ID_VERIFICATION_STAGES
+            assert store is not None
+
+        async def run(
+            self, _session: AsyncSession, *, bank_id: uuid.UUID, case_id: uuid.UUID
+        ) -> Any:
+            return type(
+                "Summary",
+                (),
+                {
+                    "case_id": case_id,
+                    "final_status": CaseStatus.ID_VERIFICATION_IN_PROGRESS,
+                    "stages_executed": 0,
+                },
+            )()
+
     monkeypatch.setattr(tasks, "SessionFactory", session_factory)
+    monkeypatch.setattr(tasks, "PipelineRunner", FakeRunner)
     case = await _seed_case(session_factory, seeded["bank_a"])
     returned = await tasks._run_id_verification(seeded["bank_a"], case.id)
     assert returned == CaseStatus.ID_VERIFICATION_IN_PROGRESS.value
