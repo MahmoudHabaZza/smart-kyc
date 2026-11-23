@@ -60,4 +60,6 @@ these lookups belongs in `scoring_configs` (already tenant-scoped), not in the
 mock datasets themselves. This is an enforced test contract, not just a naming
 convention: future models must pass `assert_platform_managed_model` from
 `tests/conftest.py` and must never be added to `EXPECTED_TENANT_TABLES` in
-`tests/test_models.py`.
+`tests/test_models.py`. The scan test
+`tests/test_models.py::test_mock_prefixed_tables_must_be_platform_managed`
+fails if any table whose name starts with `mock_` is mapped as `TenantScoped`.

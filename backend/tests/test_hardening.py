@@ -310,6 +310,26 @@ def test_deployment_startup_rejects_invalid_storage_master_key(
         Settings(_env_file=None)
 
 
+@pytest.mark.parametrize("environment", ["staging", "production"])
+@pytest.mark.parametrize(
+    "invalid_key",
+    [
+        None,
+        "dev-only-audit-hmac-key-change-me",
+        "deployment-blind-index-key",
+        "deployment-encryption-key",
+    ],
+)
+def test_deployment_startup_rejects_invalid_audit_hmac_key(
+    monkeypatch: pytest.MonkeyPatch, environment: str, invalid_key: str | None
+) -> None:
+    """A missing, placeholder or reused audit HMAC key blocks startup."""
+    _deployment_settings_env(monkeypatch, environment, AUDIT_HMAC_KEY=invalid_key)
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
 def test_storage_master_key_is_distinct_from_other_secrets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -328,8 +348,10 @@ def test_storage_master_key_is_distinct_from_other_secrets(
     [
         ("ENCRYPTION_KEYS", None, "encryption_keys"),
         ("BLIND_INDEX_KEY", None, "blind_index_key"),
+        ("AUDIT_HMAC_KEY", None, "audit_hmac_key"),
         ("ENCRYPTION_KEYS", '{"v1":"dev-only-encryption-key-change-me"}', "placeholder"),
         ("BLIND_INDEX_KEY", "dev-only-blind-index-key-change-me", "placeholder"),
+        ("AUDIT_HMAC_KEY", "dev-only-audit-hmac-key-change-me", "placeholder"),
         ("STORAGE_MASTER_KEYS", None, "storage_master_keys"),
         ("STORAGE_MASTER_KEYS", '{"v1":"dev-only-storage-master-key-change-me"}', "placeholder"),
     ],

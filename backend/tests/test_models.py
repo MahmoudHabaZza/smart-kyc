@@ -72,6 +72,24 @@ def test_platform_managed_helper_enforces_the_future_mock_table_rule() -> None:
         assert_platform_managed_model(VerificationCase)
 
 
+def test_mock_prefixed_tables_must_be_platform_managed() -> None:
+    """Any future ``mock_*`` table is platform reference data, never tenant-owned."""
+    mock_mappers = [
+        mapper
+        for mapper in Base.registry.mappers
+        if mapper.local_table.name.startswith("mock_")
+    ]
+    for mapper in mock_mappers:
+        assert_platform_managed_model(mapper.class_)
+
+    # Exercise the guard itself so it cannot silently become a no-op.
+    tenant_mock = type("_TenantMockTable", (TenantScoped,), {})
+    platform_mock = type("_PlatformMockTable", (PlatformManaged,), {})
+    with pytest.raises(AssertionError):
+        assert_platform_managed_model(tenant_mock)
+    assert_platform_managed_model(platform_mock)
+
+
 async def test_uuid_primary_key_default_generates_uuid4(
     session_factory: async_sessionmaker[AsyncSession], seeded: dict[str, Any]
 ) -> None:
