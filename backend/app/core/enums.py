@@ -68,7 +68,6 @@ class DocumentKind(StrEnum):
     """Metadata kinds for encrypted documents."""
 
     ID_FRONT = "id_front"
-    ID_IMAGE = "id_image"  # legacy rows from the Step 2 schema
     SELFIE = "selfie"
     EXTRACTED_PORTRAIT = "extracted_portrait"
 

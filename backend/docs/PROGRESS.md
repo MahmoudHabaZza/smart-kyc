@@ -106,8 +106,12 @@ virtual environment.
     (housekeeping c, already on `main`; kept as-is because it has been seen)
   - `469c5de` `docs(decisions): note pre-case rejection delivery hook`
     (housekeeping d, already on `main`; kept as-is because it has been seen)
-  - `chore(step-5.1): backfill progress history and tag map` (this commit,
-    housekeeping a)
+  - `45f2fc3` `chore(step-5.1): backfill progress history and tag map`
+    (housekeeping a)
+  - `d972831` `test(step-5.1): enforce mock table and audit key invariants`
+    (housekeeping c additions)
+  - `refactor(step-5.1): remove legacy document kind` (this commit,
+    housekeeping e)
 - Tags created retroactively: `step-1-scaffold` → `eb0e68b`,
   `step-2-schema` → `05216a9`, `step-3-auth-audit` → `885e58d`,
   `step-4-sessions-consent` → `8a0dcfe`, `step-5-id-upload` → `db207f9`.
@@ -121,8 +125,9 @@ virtual environment.
     plus `tests/conftest.py::assert_platform_managed_model` and
     `tests/test_models.py::test_platform_managed_helper_enforces_the_future_mock_table_rule`.
   - Required startup keys: `tests/test_hardening.py` tests cover encryption,
-    national-ID HMAC (`BLIND_INDEX_KEY`) and storage master keys; audit-HMAC
-    coverage is being added in the next step-5.1 commit.
+    national-ID HMAC (`BLIND_INDEX_KEY`), audit HMAC (`AUDIT_HMAC_KEY`) and
+    storage master keys, including missing/placeholder/reused values and
+    clean-process import of `app.main`.
   - Audit chain: `tests/test_audit.py::test_verify_chain_detects_tampering_and_reports_the_sequence`
     and `tests/test_audit.py::test_concurrent_appends_do_not_fork_the_chain`.
 - Decisions not in the prompt:
@@ -131,5 +136,14 @@ virtual environment.
     evidence, and this commit supplies the required `(step-5.1)` commit.
   - No cross-bank national-ID counter was added: the requirement is satisfied
     by tenant-scoped counting through the blind index.
-- Open TODOs: explicit `mock_*` tenant-scope guard, audit-HMAC startup tests,
-  and removal of legacy `DocumentKind.ID_IMAGE`.
+  - The `id_image` → `id_front` migration rewrites data on upgrade, but its
+    downgrade only restores the legacy enum label; it does not rewrite valid
+    `id_front` rows back to a value that Step 5 never writes.
+- Alembic migration: `f4a7c2e9b1d8` (remove legacy document kind)
+- Tests after housekeeping: **186 passed**
+- Migration verification: clean PostgreSQL `upgrade head` → `alembic check`
+  → `downgrade base` → `upgrade head` passed; a seeded `id_image` row was
+  observed as `id_front` after upgrade, with enum labels
+  `{id_front,selfie,extracted_portrait}`.
+- Open TODOs: Step 6 AI provider layer, Celery pipeline and transactional
+  dispatch; no step-5.1 TODOs remain.

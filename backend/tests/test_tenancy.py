@@ -48,7 +48,7 @@ def _case_bundle(
         id=uuid.uuid4(),
         bank_id=bank_id,
         case_id=case.id,
-        kind=DocumentKind.ID_IMAGE,
+        kind=DocumentKind.ID_FRONT,
         storage_key=f"encrypted/{national_id}/id.jpg",
         content_type="image/jpeg",
         size_bytes=1024,

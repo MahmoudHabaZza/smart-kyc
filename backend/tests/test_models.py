@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Mapper
 
 import app.db.models as _all_models  # noqa: F401  # register every table
+from app.core.enums import DocumentKind
 from app.db.base import Base, PlatformManaged
 from app.db.tenancy import TenantScoped, platform_scope
 from app.modules.banks.models import Bank
@@ -72,12 +73,20 @@ def test_platform_managed_helper_enforces_the_future_mock_table_rule() -> None:
         assert_platform_managed_model(VerificationCase)
 
 
+def test_document_kind_has_no_legacy_id_image() -> None:
+    """The Step 2 legacy label is gone; only Step 5 kinds remain."""
+    assert not hasattr(DocumentKind, "ID_IMAGE")
+    assert {kind.value for kind in DocumentKind} == {
+        "id_front",
+        "selfie",
+        "extracted_portrait",
+    }
+
+
 def test_mock_prefixed_tables_must_be_platform_managed() -> None:
     """Any future ``mock_*`` table is platform reference data, never tenant-owned."""
     mock_mappers = [
-        mapper
-        for mapper in Base.registry.mappers
-        if mapper.local_table.name.startswith("mock_")
+        mapper for mapper in Base.registry.mappers if mapper.local_table.name.startswith("mock_")
     ]
     for mapper in mock_mappers:
         assert_platform_managed_model(mapper.class_)
