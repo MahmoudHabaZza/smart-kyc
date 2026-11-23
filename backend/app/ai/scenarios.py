@@ -1,0 +1,38 @@
+"""Mock scenario names shared by the CLI, registry, wrapper and tests."""
+
+from __future__ import annotations
+
+from enum import StrEnum
+
+from app.ai.errors import AiInvocationError
+
+
+class MockScenario(StrEnum):
+    """Every branch later steps need from a deterministic provider."""
+
+    HAPPY = "happy"
+    LOW_QUALITY = "low_quality"
+    OCR_MISSING_FIELDS = "ocr_missing_fields"
+    OCR_LOW_CONFIDENCE = "ocr_low_confidence"
+    OCR_MISMATCH = "ocr_mismatch"
+    FORGERY_SUSPICIOUS = "forgery_suspicious"
+    LIVENESS_BORDERLINE = "liveness_borderline"
+    LIVENESS_SUSPICIOUS = "liveness_suspicious"
+    FACE_AMBIGUOUS = "face_ambiguous"
+    FACE_LOW = "face_low"
+    NO_FACE_FOUND = "no_face_found"
+    TIMEOUT = "timeout"
+    EXCEPTION = "exception"
+    ERROR = "error"
+
+
+def parse_scenario(value: str | MockScenario) -> MockScenario:
+    """Parse a scenario name with a clear error for invalid CLI/test input."""
+    if isinstance(value, MockScenario):
+        return value
+    try:
+        return MockScenario(value)
+    except ValueError as exc:
+        allowed = ", ".join(scenario.value for scenario in MockScenario)
+        msg = f"Unknown mock scenario {value!r}; allowed values: {allowed}."
+        raise AiInvocationError(msg) from exc

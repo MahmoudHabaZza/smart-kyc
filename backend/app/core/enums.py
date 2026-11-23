@@ -62,6 +62,7 @@ class AIStatus(StrEnum):
     PASS = "pass"
     REVIEW = "review"
     FAIL = "fail"
+    ERROR = "error"
 
 
 class DocumentKind(StrEnum):
@@ -136,3 +137,9 @@ class AuditAction(StrEnum):
     DOCUMENT_ACCESSED = "document_accessed"
     DOCUMENT_ORPHAN_DELETED = "document_orphan_deleted"
     RETRY_LIMIT_EXCEEDED = "retry_limit_exceeded"
+
+    # Step 6: AI pipeline orchestration (metadata never contains PII or images).
+    AI_STAGE_STARTED = "ai.stage.started"
+    AI_STAGE_COMPLETED = "ai.stage.completed"
+    AI_STAGE_FAILED = "ai.stage.failed"
+    AI_PIPELINE_NOOP = "ai.pipeline.noop"

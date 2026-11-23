@@ -22,6 +22,10 @@ _PLACEHOLDER_PREFIXES = (
     "dev-only-storage",
 )
 
+# Only the deterministic mock provider exists until Steps 7-8. Unknown names
+# fail Settings validation, which is the first startup gate for every process.
+_SUPPORTED_AI_PROVIDERS = frozenset({"mock"})
+
 
 class Settings(BaseSettings):
     """Typed configuration loaded from environment variables / ``.env``.
@@ -100,6 +104,19 @@ class Settings(BaseSettings):
     id_upload_max_requests: int = Field(default=20, gt=0)
     id_upload_window_seconds: int = Field(default=300, gt=0)
 
+    # Step 6: AI providers, safe invocation and the dedicated pipeline worker.
+    ai_provider_image_quality: str = Field(default="mock", min_length=1)
+    ai_provider_ocr: str = Field(default="mock", min_length=1)
+    ai_provider_forgery: str = Field(default="mock", min_length=1)
+    ai_provider_face_match: str = Field(default="mock", min_length=1)
+    ai_provider_liveness: str = Field(default="mock", min_length=1)
+    ai_call_timeout_seconds: float = Field(default=10.0, gt=0)
+    ai_task_soft_time_limit_seconds: int = Field(default=30, gt=0)
+    ai_task_time_limit_seconds: int = Field(default=35, gt=0)
+    ai_worker_concurrency: int = Field(default=2, gt=0)
+    ai_default_mock_scenario: str = Field(default="happy", min_length=1)
+    allow_mock_ai_in_prod: bool = False
+
     # Retry policy (Decision 3: max 3 attempts per stage).
     max_stage_attempts: int = Field(default=3, gt=0)
 
@@ -134,6 +151,42 @@ class Settings(BaseSettings):
     def normalize_log_level(cls, value: str) -> str:
         """Accept mixed-case log level names."""
         return value.upper()
+
+    @field_validator(
+        "ai_provider_image_quality",
+        "ai_provider_ocr",
+        "ai_provider_forgery",
+        "ai_provider_face_match",
+        "ai_provider_liveness",
+    )
+    @classmethod
+    def validate_ai_provider_name(cls, value: str) -> str:
+        """Fail startup on an unregistered provider instead of at first call."""
+        if value not in _SUPPORTED_AI_PROVIDERS:
+            supported = ", ".join(sorted(_SUPPORTED_AI_PROVIDERS))
+            msg = f"Unknown AI provider {value!r}; supported providers: {supported}."
+            raise ValueError(msg)
+        return value
+
+    @field_validator("ai_default_mock_scenario")
+    @classmethod
+    def validate_default_mock_scenario(cls, value: str) -> str:
+        """Reject an unknown default scenario at startup, not at first call."""
+        from app.ai.errors import AiInvocationError  # local import avoids a package cycle
+        from app.ai.scenarios import parse_scenario
+
+        try:
+            return parse_scenario(value).value
+        except AiInvocationError as exc:
+            raise ValueError(str(exc)) from exc
+
+    @model_validator(mode="after")
+    def validate_ai_settings(self) -> Settings:
+        """Keep the Celery hard limit above the cooperative soft limit."""
+        if self.ai_task_soft_time_limit_seconds >= self.ai_task_time_limit_seconds:
+            msg = "AI_TASK_SOFT_TIME_LIMIT_SECONDS must be below AI_TASK_TIME_LIMIT_SECONDS."
+            raise ValueError(msg)
+        return self
 
     @model_validator(mode="after")
     def validate_crypto_settings(self) -> Settings:
