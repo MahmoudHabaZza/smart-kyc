@@ -2,7 +2,8 @@
 
 AI-powered remote identity verification for banks (Egyptian national ID).
 This repository is developed **one step per commit**; the current state is
-**Step 5: encrypted document storage, ID-front upload and image validation**.
+**Step 6: swappable AI providers, deterministic mocks and the Celery pipeline
+framework**.
 
 ## What exists today
 
@@ -14,8 +15,9 @@ This repository is developed **one step per commit**; the current state is
   tenant-scoped encrypted schema from Step 2.
 - Central multi-tenancy guards: tenant-scoped queries fail closed without a
   bank context; platform tables are explicitly marked `PlatformManaged`.
-- Celery app with smoke-test tasks, a tenant-safe `process_case` template and
-  the periodic `expire_stale_sessions` and `cleanup_orphan_documents` tasks.
+- Celery app with smoke-test tasks, a tenant-safe `process_case` template,
+  dedicated `ai` queue/worker for `run_id_verification`, and the periodic
+  `expire_stale_sessions` and `cleanup_orphan_documents` tasks.
 - JWT login with Argon2 password hashing, Redis-backed per-IP/per-email
   lockout, `get_current_user`, `require_roles(...)` and `GET /auth/me`.
 - Append-only `audit_logs` with a monotonic sequence, dedicated-key HMAC hash
@@ -34,7 +36,11 @@ This repository is developed **one step per commit**; the current state is
 - Client `POST /client/id-document`: magic-byte and Pillow validation, EXIF/GPS
   stripping, re-encoded metadata-free JPEG, per-bank duplicate hashing and
   atomic encrypted-file/DB-row persistence.
-- Docker Compose stack: `api`, `worker`, `beat`, `postgres`, `redis`.
+- Step 6 AI provider interfaces, typed bounded results, a single safe
+  `invoke_ai` wrapper, lazy per-process registry, deterministic mock scenarios,
+  a dev-only per-case scenario CLI, and a fail-safe `PipelineRunner` framework.
+- Docker Compose stack: `api`, `worker`, `ai_worker`, `beat`, `postgres`,
+  `redis`.
 - pytest, ruff, mypy and pre-commit configuration.
 
 ## Layout
@@ -57,8 +63,8 @@ backend/
       client/              session, consent, personal-info and ID-upload endpoints
       documents/           internal tenant/role-controlled document access
       cases/ review/ ...   remaining domain modules
-    ai/                   provider interfaces + mocks (Step 6)
-    workers/              Celery app, tasks and beat schedule
+    ai/                   provider interfaces, mocks, wrapper, registry, CLI
+    workers/              Celery app, tasks, pipeline runner and beat schedule
     storage/              encrypted storage, envelope encryption and cleanup
   alembic/                migration environment and versions
   docs/                   status-mapping.md, flow-mapping.md, data-ownership.md
@@ -81,7 +87,7 @@ cd backend
 cp .env.example .env        # set real secrets (at least outside development)
 docker compose up -d --build
 curl http://localhost:8000/health
-docker compose logs -f api worker beat
+docker compose logs -f api worker ai_worker beat
 docker compose down         # add -v to erase dev data
 ```
 
@@ -102,6 +108,22 @@ HMAC and JWT secrets. Rotate it by adding a new version and switching
 blind indexes (which the abuse counter uses) — there is no separate
 `NATIONAL_ID_HMAC_KEY` setting — and it must differ from the AES encryption keys
 and the audit HMAC key. Tests use synthetic values under `ENVIRONMENT=testing`.
+
+### AI providers and pipeline (Step 6)
+
+Only the deterministic `mock` provider is registered. Each component has its
+own `AI_PROVIDER_*` setting; an unknown provider or default mock scenario fails
+startup. `AI_CALL_TIMEOUT_SECONDS` (default 10s) bounds each call through
+`invoke_ai`; Celery soft/hard limits (`AI_TASK_SOFT_TIME_LIMIT_SECONDS` /
+`AI_TASK_TIME_LIMIT_SECONDS`) are only backstops. The `ai_worker` service
+consumes the `ai` queue with `AI_WORKER_CONCURRENCY`; the existing `worker`
+continues to consume `default`.
+
+Mocks and the per-case scenario CLI are confined to development unless
+`ALLOW_MOCK_AI_IN_PROD=true` is set explicitly for a demo. Scenario overrides
+store IDs and labels only — no PII or image data. See
+`docs/ai-provider-guide.md` for interfaces, result contracts, all scenario
+names, CLI usage and fail-safe behavior.
 
 Apply migrations and bootstrap the first platform admin:
 
@@ -244,9 +266,10 @@ Files are encrypted with a fresh data key wrapped by the versioned
 The DB row is written only after the encrypted file succeeds; any later failure
 deletes the file. An internal `DocumentService.read_content(document_id, actor)`
 allows only same-bank reviewers and audits `document_accessed`; there is no
-reviewer HTTP endpoint yet. `enqueue_id_verification(case_id)` is currently a
-logging hook that sets `id_verification_in_progress` in the same transaction;
-Step 6 replaces its body with a Celery pipeline dispatch.
+reviewer HTTP endpoint yet. `enqueue_id_verification(case_id)` still sets
+`id_verification_in_progress` in the upload transaction, but Step 6 now queues
+`run_id_verification` **after commit** on the `ai` queue with only `bank_id` and
+`case_id` as string arguments.
 
 ## Audit log
 
@@ -279,12 +302,12 @@ Implemented actions: `auth.login.success`, `auth.login.failure`,
 `personal_info_accepted`, `case_created`, `session_expired`,
 `national_id_attempt_limit_exceeded`, `api_key_created`, `api_key_revoked`,
 `api_key_used_failed`, `id_document_uploaded`, `id_document_rejected_invalid`,
-`id_document_superseded`, `document_accessed`, `document_orphan_deleted` and
-`retry_limit_exceeded`.
+`id_document_superseded`, `document_accessed`, `document_orphan_deleted`,
+`retry_limit_exceeded`, `ai.stage.started`, `ai.stage.completed`,
+`ai.stage.failed` and `ai.pipeline.noop`.
 
 Actions planned for later steps (documented now so we do not invent ad-hoc
-strings): `ai.stage.started`, `ai.stage.completed`, `ai.stage.failed`,
-`decision.issued`, `manual_review.opened`, `manual_review.submitted`,
+strings): `decision.issued`, `manual_review.opened`, `manual_review.submitted`,
 `callback.sent`, `callback.failed`.
 
 ## Data ownership
@@ -314,8 +337,9 @@ Codes are defined once in `app/core/errors.py` (`ErrorCode` and
 3. Auth, RBAC and hash-chained audit log.
 4. Step 4 — bank API keys, sessions, consent, personal info, case creation and
    the national ID structure validator.
-5. **Step 5 (current)** — encrypted storage, ID upload and file validation.
-6. AI interfaces, mock providers and Celery pipeline.
+5. Step 5 — encrypted storage, ID upload and file validation.
+6. **Step 6 (current)** — AI interfaces, deterministic mocks and the Celery
+   pipeline framework.
 7. ID verification stage with retry counters.
 8. Biometric stage (single selfie).
 9. Mock government and blacklist services.

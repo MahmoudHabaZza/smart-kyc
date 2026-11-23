@@ -1,4 +1,4 @@
-# Flow mapping (Step 5: bank app → client → case → ID upload)
+# Flow mapping (Step 6: bank app → client → case → ID upload → AI queue)
 
 This document is the contract between the frontend, the bank's own app and the
 backend. Status names and DB values are also listed in `docs/status-mapping.md`.
@@ -143,12 +143,39 @@ versioned `STORAGE_MASTER_KEYS` ring. The `documents` row is created afterwards;
 any later DB/status failure deletes the file, and a periodic
 `cleanup_orphan_documents` task removes stale files that never got a row.
 `GET /client/session` adds `id_document_uploaded`, `id_document_version` and
-`last_error_codes` (stable reason codes only). Step 5's
-`enqueue_id_verification(case_id)` hook logs and sets
-`id_verification_in_progress` in the same transaction; Step 6 replaces its body
-with a Celery dispatch. Internal `DocumentService.read_content` allows only
+`last_error_codes` (stable reason codes only). The
+`enqueue_id_verification(case_id)` hook still sets
+`id_verification_in_progress` in the upload transaction, but Step 6 registers an
+after-commit callback that dispatches `run_id_verification` to the dedicated
+`ai` queue with only `bank_id` and `case_id` as string arguments. The callback
+is discarded on rollback; broker failures are logged and do not fail the
+committed upload. Internal `DocumentService.read_content` allows only
 same-bank reviewers and audits `document_accessed`; no reviewer HTTP endpoint
 exists yet.
+
+## AI pipeline dispatch (Step 6)
+
+The `ai` queue is consumed by a dedicated `ai_worker` service; the existing
+`worker` handles `default` maintenance tasks. The task payload contains no PII,
+image bytes or storage paths. Tenancy comes from the persisted case row, and a
+missing case or wrong `bank_id` fails loudly. Duplicate deliveries are guarded
+by the expected case status and audited as `ai.pipeline.noop`.
+
+`PipelineRunner` executes ordered `Stage` objects and persists each
+`StageOutcome` as a `stage_results` row with provider telemetry. A clean pass
+may advance the case; an ambiguous result requests manual review; exhausted
+retries reject it; a stage crash writes `STAGE_CRASH` and moves the case to
+`PENDING_MANUAL_REVIEW`. Infrastructure failures only are retried with manual
+backoff (1s, 2s); after the final retry the case fails safe with
+`AI_PROCESSING_FAILURE`. `ID_VERIFICATION_STAGES` is intentionally empty in
+Step 6, so the dispatched task currently commits the unchanged status — no
+business decision is made.
+
+Providers receive bytes only. Per-case mock scenarios are selected through a
+development-only table and CLI; see `docs/ai-provider-guide.md`. Happy mock OCR
+echoes the entered case fields through an in-process mock-only context, never
+through a provider argument, and extracted values are never persisted in stage
+results.
 
 ## Rate limits (Redis fixed windows)
 
@@ -173,6 +200,9 @@ Step 4: `bank_session_created`, `launch_token_redeemed`,
 Step 5: `id_document_uploaded`, `id_document_rejected_invalid`,
 `id_document_superseded`, `document_accessed`, `document_orphan_deleted`,
 `retry_limit_exceeded`.
+
+Step 6: `ai.stage.started`, `ai.stage.completed`, `ai.stage.failed`,
+`ai.pipeline.noop`.
 
 Metadata contains identifiers, version/key-version labels, status/reason codes,
 notice version/hash and language only — never PII, filenames or secrets. The

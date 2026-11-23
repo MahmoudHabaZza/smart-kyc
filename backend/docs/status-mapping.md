@@ -47,6 +47,28 @@ status → frontend step mapping is in `docs/flow-mapping.md`.
 | "Verified" | `CaseStatus.VERIFIED` | `verified` | Terminal: signed decision delivered to bank |
 | "Rejected" | `CaseStatus.REJECTED` | `rejected` | Terminal: blacklist match or retry limit exceeded |
 
+Step 6 allows `READY_FOR_ID_VERIFICATION`, `ID_VERIFICATION_IN_PROGRESS`,
+`RESUBMISSION_REQUIRED`, `ID_VERIFICATION_PASSED` and
+`AUTOMATED_VERIFICATION_IN_PROGRESS` to move to `PENDING_MANUAL_REVIEW`. This is
+the explicit fail-safe: an AI crash, exhausted infrastructure retry or bad
+provider payload never becomes an auto-approval and never deadlocks the case.
+
+## AI provider statuses (stage telemetry, not case statuses)
+
+| Backend enum | DB value | Meaning |
+| --- | --- | --- |
+| `AIStatus.PASS` | `pass` | Clean provider result; the runner may advance the case |
+| `AIStatus.REVIEW` | `review` | Ambiguous result; the stage requests manual review |
+| `AIStatus.FAIL` | `fail` | Definite negative indicator or exhausted retries |
+| `AIStatus.ERROR` | `error` | Timeout, exception or invalid payload; requires `error_code` |
+
+`AIStatus.ERROR` was added by migration `6a1c4d8e2b7f`; PostgreSQL enum values
+are only added, never removed, on downgrade. Stage rows also store
+`provider_name`, `provider_version`, `duration_ms` and `error_code`; indicators
+are bounded `[0, 1]` and contain no PII. Stable wrapper codes are `AI_TIMEOUT`,
+`AI_EXCEPTION`, `AI_INVALID_RESULT`, `AI_INVALID_IMAGE_INPUT`; pipeline
+fail-safe codes are `STAGE_CRASH` and `AI_PROCESSING_FAILURE`.
+
 ## Decision outcomes (reference, not case statuses)
 
 | Meaning | Backend enum | DB value |

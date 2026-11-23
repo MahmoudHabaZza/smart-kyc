@@ -77,6 +77,17 @@ services:
       LOGIN_LOCKOUT_SECONDS: ${LOGIN_LOCKOUT_SECONDS:-900}
       AUDIT_CHAIN_LOCK_KEY: ${AUDIT_CHAIN_LOCK_KEY:-8461320776}
       MAX_STAGE_ATTEMPTS: ${MAX_STAGE_ATTEMPTS:-3}
+      AI_PROVIDER_IMAGE_QUALITY: ${AI_PROVIDER_IMAGE_QUALITY:-mock}
+      AI_PROVIDER_OCR: ${AI_PROVIDER_OCR:-mock}
+      AI_PROVIDER_FORGERY: ${AI_PROVIDER_FORGERY:-mock}
+      AI_PROVIDER_FACE_MATCH: ${AI_PROVIDER_FACE_MATCH:-mock}
+      AI_PROVIDER_LIVENESS: ${AI_PROVIDER_LIVENESS:-mock}
+      AI_CALL_TIMEOUT_SECONDS: ${AI_CALL_TIMEOUT_SECONDS:-10.0}
+      AI_TASK_SOFT_TIME_LIMIT_SECONDS: ${AI_TASK_SOFT_TIME_LIMIT_SECONDS:-30}
+      AI_TASK_TIME_LIMIT_SECONDS: ${AI_TASK_TIME_LIMIT_SECONDS:-35}
+      AI_WORKER_CONCURRENCY: ${AI_WORKER_CONCURRENCY:-2}
+      AI_DEFAULT_MOCK_SCENARIO: ${AI_DEFAULT_MOCK_SCENARIO:-happy}
+      ALLOW_MOCK_AI_IN_PROD: ${ALLOW_MOCK_AI_IN_PROD:-false}
       SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-900}
       CLIENT_TOKEN_TTL_SECONDS: ${CLIENT_TOKEN_TTL_SECONDS:-600}
       API_KEY_MAX_REQUESTS: ${API_KEY_MAX_REQUESTS:-60}
@@ -106,6 +117,24 @@ services:
       context: .
       target: dev
     command: celery -A app.workers.celery:celery_app worker --loglevel=INFO --queues=default --concurrency=2
+    env_file:
+      - path: .env
+        required: false
+    environment: *app_environment
+    volumes:
+      - document_storage:/var/lib/kyc-documents
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  ai_worker:
+    build:
+      context: .
+      target: dev
+    command: celery -A app.workers.celery:celery_app worker --loglevel=INFO --queues=ai --concurrency=${AI_WORKER_CONCURRENCY:-2}
     env_file:
       - path: .env
         required: false
