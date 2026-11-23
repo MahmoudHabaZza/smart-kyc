@@ -146,3 +146,7 @@ class AuditAction(StrEnum):
     AI_STAGE_COMPLETED = "ai.stage.completed"
     AI_STAGE_FAILED = "ai.stage.failed"
     AI_PIPELINE_NOOP = "ai.pipeline.noop"
+
+    # Step 6.1 watchdog for cases left in progress after a lost dispatch.
+    CASE_REDISPATCHED = "case.redispatch_queued"
+    CASE_REDISPATCH_LIMIT_EXCEEDED = "case.redispatch_limit_exceeded"

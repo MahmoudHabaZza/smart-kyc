@@ -42,6 +42,10 @@ celery_app.conf.update(
             "task": "app.workers.tasks.cleanup_orphan_documents",
             "schedule": settings.document_orphan_cleanup_seconds,
         },
+        "redispatch-stuck-cases": {
+            "task": "app.workers.tasks.redispatch_stuck_cases",
+            "schedule": settings.stuck_case_scan_seconds,
+        },
     },
 )
 

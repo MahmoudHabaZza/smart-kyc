@@ -10,17 +10,26 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from sqlalchemy import select
+
 from app.core.config import get_settings
+from app.core.enums import AuditAction, AuditActorType
+from app.core.time import as_utc
 from app.db.session import SessionFactory
-from app.db.tenancy import tenant_scope
-from app.modules.cases.service import case_tenant_scope
+from app.db.tenancy import platform_scope, tenant_scope
+from app.db.transaction import queue_after_commit
+from app.modules.audit.service import record
+from app.modules.cases.models import CaseStatus, VerificationCase
+from app.modules.cases.service import case_tenant_scope, transition_case_status
 from app.modules.sessions.service import expire_stale_sessions
 from app.storage.cleanup import delete_orphaned_files
 from app.storage.deps import get_document_store
 from app.workers.celery import celery_app
 from app.workers.pipeline import (
+    AI_PROCESSING_FAILURE,
     ID_VERIFICATION_STAGES,
     InfrastructureError,
     PipelineRunner,
@@ -104,6 +113,89 @@ def run_id_verification(self: Any, bank_id: str, case_id: str) -> str:  # Celery
             countdown = min(2 ** int(self.request.retries), 30)
             raise self.retry(exc=exc, countdown=countdown) from exc
         return asyncio.run(_finalize_infrastructure_failure(parsed_bank, parsed_case, exc))
+
+
+_REDISPATCHABLE_STATUSES = frozenset(
+    {CaseStatus.ID_VERIFICATION_IN_PROGRESS, CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS}
+)
+
+
+async def _stuck_case_candidates(
+    session: Any, cutoff: datetime
+) -> list[tuple[uuid.UUID, uuid.UUID]]:
+    """Find stale in-progress cases without trusting a caller-supplied tenant."""
+    with platform_scope():
+        rows = (
+            await session.execute(
+                select(VerificationCase.bank_id, VerificationCase.id).where(
+                    VerificationCase.status.in_(_REDISPATCHABLE_STATUSES),
+                    VerificationCase.updated_at < cutoff,
+                )
+            )
+        ).all()
+    return [(row.bank_id, row.id) for row in rows]
+
+
+async def _redispatch_stuck_cases() -> int:
+    """Re-queue lost pipeline runs; fail safe after the configured limit."""
+    from app.modules.client.document_upload import dispatch_id_verification
+
+    settings = get_settings()
+    cutoff = datetime.now(UTC) - timedelta(seconds=settings.stuck_case_after_seconds)
+    handled = 0
+
+    async with SessionFactory() as session:
+        for bank_id, case_id in await _stuck_case_candidates(session, cutoff):
+            with tenant_scope(bank_id):
+                case = await session.get(VerificationCase, case_id)
+                if case is None or case.status not in _REDISPATCHABLE_STATUSES:
+                    continue
+                if as_utc(case.updated_at) >= cutoff:
+                    continue
+
+                if case.redispatch_count >= settings.max_case_redispatches:
+                    await transition_case_status(session, case_id, CaseStatus.PENDING_MANUAL_REVIEW)
+                    await record(
+                        session,
+                        action=AuditAction.CASE_REDISPATCH_LIMIT_EXCEEDED.value,
+                        target_type="verification_case",
+                        target_id=case_id,
+                        bank_id=bank_id,
+                        actor_type=AuditActorType.SYSTEM,
+                        metadata={
+                            "reason_code": AI_PROCESSING_FAILURE,
+                            "redispatch_count": case.redispatch_count,
+                        },
+                    )
+                else:
+                    case.redispatch_count += 1
+                    await session.flush()
+                    await record(
+                        session,
+                        action=AuditAction.CASE_REDISPATCHED.value,
+                        target_type="verification_case",
+                        target_id=case_id,
+                        bank_id=bank_id,
+                        actor_type=AuditActorType.SYSTEM,
+                        metadata={"redispatch_count": case.redispatch_count},
+                    )
+
+                    def dispatch_now(
+                        q_bank: uuid.UUID = bank_id, q_case: uuid.UUID = case_id
+                    ) -> None:
+                        dispatch_id_verification(q_bank, q_case)
+
+                    queue_after_commit(session, dispatch_now)
+                await session.commit()
+            handled += 1
+
+    return handled
+
+
+@celery_app.task(name="app.workers.tasks.redispatch_stuck_cases")
+def redispatch_stuck_cases() -> int:
+    """Periodic beat task backing recovery of lost pipeline dispatches."""
+    return asyncio.run(_redispatch_stuck_cases())
 
 
 async def _expire_sessions() -> int:

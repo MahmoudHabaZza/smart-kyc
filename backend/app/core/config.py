@@ -120,6 +120,12 @@ class Settings(BaseSettings):
     # Retry policy (Decision 3: max 3 attempts per stage).
     max_stage_attempts: int = Field(default=3, gt=0)
 
+    # Step 6.1 watchdog: recover cases whose pipeline task was lost after the
+    # upload committed (for example, when the broker publish was swallowed).
+    stuck_case_after_seconds: int = Field(default=300, gt=0)
+    stuck_case_scan_seconds: float = Field(default=60.0, gt=0)
+    max_case_redispatches: int = Field(default=2, ge=0)
+
     # Login throttling (per IP and per email, enforced in Redis).
     login_max_failures: int = Field(default=5, gt=0)
     login_failure_window_seconds: int = Field(default=300, gt=0)

@@ -87,6 +87,9 @@ class VerificationCase(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
     # Abuse prevention: total attempts for this national ID across cases.
     national_id_attempt_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
 
+    # Watchdog: how many times the beat task has re-queued a lost pipeline run.
+    redispatch_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
 
 class CaseStageAttempt(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
     """One retry counter per (case, stage), independent of other stages."""
