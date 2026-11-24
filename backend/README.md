@@ -94,6 +94,12 @@ docker compose down         # add -v to erase dev data
 `docker compose` fails fast with a clear message if any required key is
 missing. Never commit `.env`.
 
+### Dev disk hygiene
+
+`docker builder prune` is safe for reclaiming disposable build cache. Never run
+`docker compose down -v` or `docker volume prune` unless you intend to erase
+local development database, Redis and uploaded-document data.
+
 ### Security keys and startup
 
 `ENCRYPTION_KEYS`, `ENCRYPTION_ACTIVE_KEY_VERSION`, `STORAGE_MASTER_KEYS`,
