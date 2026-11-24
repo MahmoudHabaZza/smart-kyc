@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from app.core.errors import InvalidStateTransitionError
-from app.modules.cases.models import CaseStatus, VerificationCase
+from app.modules.cases.models import CaseStatus, ResubmissionGroup, VerificationCase
 
 ALLOWED_CASE_TRANSITIONS: dict[CaseStatus, frozenset[CaseStatus]] = {
     CaseStatus.CREATED: frozenset({CaseStatus.READY_FOR_ID_VERIFICATION, CaseStatus.REJECTED}),
@@ -25,11 +25,12 @@ ALLOWED_CASE_TRANSITIONS: dict[CaseStatus, frozenset[CaseStatus]] = {
         }
     ),
     # An invalid upload can occur while already in resubmission; staying there
-    # keeps the client on the same ID stage without a spurious state change.
+    # keeps the client on the same stage without a spurious state change.
     CaseStatus.RESUBMISSION_REQUIRED: frozenset(
         {
             CaseStatus.READY_FOR_ID_VERIFICATION,
             CaseStatus.ID_VERIFICATION_IN_PROGRESS,
+            CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS,
             CaseStatus.RESUBMISSION_REQUIRED,
             CaseStatus.PENDING_MANUAL_REVIEW,
             CaseStatus.REJECTED,
@@ -37,6 +38,27 @@ ALLOWED_CASE_TRANSITIONS: dict[CaseStatus, frozenset[CaseStatus]] = {
     ),
     CaseStatus.ID_VERIFICATION_PASSED: frozenset(
         {
+            CaseStatus.BIOMETRIC_AWAITING_SELFIE,
+            CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS,
+            CaseStatus.BIOMETRIC_VERIFICATION_PASSED,
+            CaseStatus.RESUBMISSION_REQUIRED,
+            CaseStatus.PENDING_MANUAL_REVIEW,
+            CaseStatus.REJECTED,
+        }
+    ),
+    CaseStatus.BIOMETRIC_AWAITING_SELFIE: frozenset(
+        {
+            CaseStatus.BIOMETRIC_AWAITING_SELFIE,
+            CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS,
+            CaseStatus.RESUBMISSION_REQUIRED,
+            CaseStatus.PENDING_MANUAL_REVIEW,
+            CaseStatus.REJECTED,
+        }
+    ),
+    CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS: frozenset(
+        {
+            CaseStatus.BIOMETRIC_AWAITING_SELFIE,
+            CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS,
             CaseStatus.BIOMETRIC_VERIFICATION_PASSED,
             CaseStatus.RESUBMISSION_REQUIRED,
             CaseStatus.PENDING_MANUAL_REVIEW,
@@ -76,7 +98,23 @@ def assert_valid_case_transition(current: CaseStatus, target: CaseStatus) -> Non
         raise InvalidStateTransitionError(current.value, target.value)
 
 
-def transition_case(entity: VerificationCase, target: CaseStatus) -> None:
-    """Validate and apply a case status change."""
+def transition_case(
+    entity: VerificationCase,
+    target: CaseStatus,
+    *,
+    resubmission_group: ResubmissionGroup | None = None,
+) -> None:
+    """Validate and apply a case status change.
+
+    A resubmission group is recorded only when moving into
+    ``RESUBMISSION_REQUIRED``; it tells the frontend whether the client must
+    upload a new ID or a new selfie.
+    """
     assert_valid_case_transition(entity.status, target)
     entity.status = target
+    if target is CaseStatus.RESUBMISSION_REQUIRED:
+        entity.resubmission_group = (
+            resubmission_group.value
+            if resubmission_group is not None
+            else ResubmissionGroup.ID.value
+        )

@@ -37,6 +37,7 @@ class RetryStage(StrEnum):
     IMAGE_QUALITY = "image_quality"
     OCR = "ocr"
     DATA_CORRECTION = "data_correction"
+    SELFIE_UPLOAD = "selfie_upload"
     SELFIE_QUALITY = "selfie_quality"
     LIVENESS_FACE_MATCH = "liveness_face_match"
 
@@ -56,9 +57,11 @@ class StageType(StrEnum):
     FORGERY_DETECTION = "forgery_detection"
     PORTRAIT_EXTRACTION = "portrait_extraction"
     ID_RESULT = "id_result"
+    SELFIE_UPLOAD = "selfie_upload"
     SELFIE_QUALITY = "selfie_quality"
     LIVENESS = "liveness"
     FACE_MATCH = "face_match"
+    BIOMETRIC_RESULT = "biometric_result"
     GOVERNMENT = "government"
     BLACKLIST = "blacklist"
 
@@ -175,3 +178,27 @@ class AuditAction(StrEnum):
     ID_VERIFICATION_MANUAL_REVIEW = "id_verification_manual_review"
     ID_VERIFICATION_RESUBMISSION_REQUIRED = "id_verification_resubmission_required"
     TOTAL_UPLOAD_LIMIT_EXCEEDED = "total_upload_limit_exceeded"
+
+    # Step 8: biometric start, encrypted selfie upload and stage outcomes.
+    BIOMETRIC_STARTED = "biometric_started"
+    BIOMETRIC_NOT_ALLOWED = "biometric_not_allowed"
+    SELFIE_DOCUMENT_UPLOADED = "selfie_document_uploaded"
+    SELFIE_DOCUMENT_REJECTED_INVALID = "selfie_document_rejected_invalid"
+    SELFIE_DOCUMENT_SUPERSEDED = "selfie_document_superseded"
+    BIOMETRIC_TOTAL_UPLOAD_LIMIT_EXCEEDED = "biometric_total_upload_limit_exceeded"
+    BIOMETRIC_STAGE_STARTED = "biometric_stage_started"
+    SELFIE_QUALITY_PASSED = "selfie_quality_passed"
+    SELFIE_QUALITY_FAILED = "selfie_quality_failed"
+    LIVENESS_PASSED = "liveness_passed"
+    LIVENESS_FAILED = "liveness_failed"
+    FACE_MATCH_PASSED = "face_match_passed"
+    FACE_MATCH_FAILED = "face_match_failed"
+    BIOMETRIC_RESULT_PASSED = "biometric_result_passed"
+    BIOMETRIC_RESULT_FAILED = "biometric_result_failed"
+    BIOMETRIC_VERIFICATION_PASSED = "biometric_verification_passed"
+    BIOMETRIC_VERIFICATION_MANUAL_REVIEW = "biometric_verification_manual_review"
+    BIOMETRIC_VERIFICATION_RESUBMISSION_REQUIRED = (
+        "biometric_verification_resubmission_required"
+    )
+    BIOMETRIC_AUTOMATED_HANDOFF = "biometric_automated_handoff"
+    REVIEWER_RESUBMISSION_NO_RETRY = "reviewer_resubmission_no_retry"

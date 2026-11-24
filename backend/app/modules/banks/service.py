@@ -19,11 +19,12 @@ from app.modules.audit.service import record
 from app.modules.banks.models import Bank, BankApiKey
 from app.modules.scoring.defaults import (
     DEFAULT_APPROVAL_THRESHOLD,
+    DEFAULT_BIOMETRIC_THRESHOLDS,
     DEFAULT_HARD_RULES,
     DEFAULT_ID_VERIFICATION_THRESHOLDS,
     DEFAULT_SCORING_WEIGHTS,
 )
-from app.modules.scoring.models import ScoringConfig
+from app.modules.scoring.models import BiometricThreshold, ScoringConfig
 
 _API_KEY_PREFIX_LENGTH = 16
 _API_KEY_ENTROPY_BYTES = 32
@@ -94,6 +95,12 @@ async def create_bank(
             approval_threshold=DEFAULT_APPROVAL_THRESHOLD,
             hard_rules=dict(DEFAULT_HARD_RULES),
             id_thresholds=dict(DEFAULT_ID_VERIFICATION_THRESHOLDS),
+        )
+    )
+    session.add(
+        BiometricThreshold(
+            bank_id=bank.id,
+            thresholds=dict(DEFAULT_BIOMETRIC_THRESHOLDS),
         )
     )
     await session.flush()

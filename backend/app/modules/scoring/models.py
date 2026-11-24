@@ -27,3 +27,15 @@ class ScoringConfig(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
     # Step 7 ID-stage gates. Only a platform admin API (later step) may edit
     # these; per-request pipelines read them but never write them.
     id_thresholds: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class BiometricThreshold(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
+    """Editable biometric gates owned by one bank (Step 8)."""
+
+    __tablename__ = "biometric_thresholds"
+
+    # One validated threshold map per bank; pipelines never write this row.
+    bank_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("banks.id", ondelete="CASCADE"), nullable=False, unique=True, index=True
+    )
+    thresholds: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
+from app.core.errors import AppError, ErrorCode
+
 # Weights are normalised in the scoring engine (Step 10); these sum to 1.0.
 DEFAULT_SCORING_WEIGHTS: dict[str, float] = {
     "image_quality": 0.10,
@@ -40,3 +44,71 @@ DEFAULT_HARD_RULES: dict[str, bool] = {
     "component_failure_manual_review": True,
     "signature_failure_manual_review": True,
 }
+
+# Step 8 biometric gates are per-bank and stored in ``biometric_thresholds``.
+# These are confidence scores in [0, 1], never a weighted scoring model; the
+# later scoring step still owns the final decision engine.
+DEFAULT_BIOMETRIC_THRESHOLDS: dict[str, float] = {
+    "selfie_quality_min_score": 0.70,
+    "face_visibility_min": 0.70,
+    "resolution_min": 0.70,
+    "lighting_min": 0.70,
+    "blur_min": 0.70,
+    "position_min": 0.70,
+    "presence_min": 0.70,
+    "liveness_pass_min": 0.80,
+    "liveness_suspicious_max": 0.40,
+    "face_match_match_min": 0.80,
+    "face_match_ambiguous_min": 0.60,
+}
+
+
+def validate_biometric_thresholds(values: Mapping[str, object]) -> dict[str, float]:
+    """Return a validated copy of one bank's biometric thresholds.
+
+    Invalid configuration fails loudly: a misconfigured bank must never fall
+    back to defaults and silently approve or reject an applicant.
+    """
+    invalid = "Biometric threshold configuration is invalid."
+    details: dict[str, object] = {"keys": sorted(DEFAULT_BIOMETRIC_THRESHOLDS)}
+    if set(values) != set(DEFAULT_BIOMETRIC_THRESHOLDS):
+        raise AppError(
+            ErrorCode.BIOMETRIC_THRESHOLDS_INVALID,
+            invalid,
+            status_code=500,
+            details={**details, "reason": "unexpected_keys"},
+        )
+    validated: dict[str, float] = {}
+    for key in DEFAULT_BIOMETRIC_THRESHOLDS:
+        value = values[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise AppError(
+                ErrorCode.BIOMETRIC_THRESHOLDS_INVALID,
+                invalid,
+                status_code=500,
+                details={**details, "reason": "non_numeric", "key": key},
+            )
+        candidate = float(value)
+        if not 0.0 <= candidate <= 1.0:
+            raise AppError(
+                ErrorCode.BIOMETRIC_THRESHOLDS_INVALID,
+                invalid,
+                status_code=500,
+                details={**details, "reason": "out_of_range", "key": key},
+            )
+        validated[key] = candidate
+    if validated["liveness_suspicious_max"] >= validated["liveness_pass_min"]:
+        raise AppError(
+            ErrorCode.BIOMETRIC_THRESHOLDS_INVALID,
+            invalid,
+            status_code=500,
+            details={**details, "reason": "liveness_range"},
+        )
+    if validated["face_match_ambiguous_min"] >= validated["face_match_match_min"]:
+        raise AppError(
+            ErrorCode.BIOMETRIC_THRESHOLDS_INVALID,
+            invalid,
+            status_code=500,
+            details={**details, "reason": "face_match_range"},
+        )
+    return validated

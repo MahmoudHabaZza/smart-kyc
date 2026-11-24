@@ -106,6 +106,24 @@ class Settings(BaseSettings):
     # Total ID-front uploads per case, including rejected image attempts.
     max_total_id_uploads: int = Field(default=6, gt=0)
 
+    # Step 8: encrypted selfie upload hardening. These are deliberately
+    # independent from the ID-document settings and from each bank's biometric
+    # confidence thresholds, which live in ``biometric_thresholds``.
+    selfie_max_upload_bytes: int = Field(default=8 * 1024 * 1024, gt=0)
+    selfie_min_width: int = Field(default=300, gt=0)
+    selfie_min_height: int = Field(default=300, gt=0)
+    selfie_max_width: int = Field(default=8000, gt=0)
+    selfie_max_height: int = Field(default=8000, gt=0)
+    selfie_max_pixels: int = Field(default=40_000_000, gt=0)
+    selfie_max_aspect_ratio: float = Field(default=4.0, gt=1.0)
+    selfie_allowed_formats: list[str] = Field(
+        default_factory=lambda: ["JPEG", "PNG", "WEBP"], min_length=1
+    )
+    selfie_upload_max_requests: int = Field(default=20, gt=0)
+    selfie_upload_window_seconds: int = Field(default=300, gt=0)
+    # Total selfie uploads per case, including rejected image attempts.
+    max_total_selfie_uploads: int = Field(default=6, gt=0)
+
     # Step 6: AI providers, safe invocation and the dedicated pipeline worker.
     ai_provider_image_quality: str = Field(default="mock", min_length=1)
     ai_provider_ocr: str = Field(default="mock", min_length=1)
@@ -197,6 +215,23 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def validate_upload_settings(self) -> Settings:
+        """Keep both image-validation ranges coherent at startup."""
+        if self.document_min_width > self.document_max_width:
+            msg = "DOCUMENT_MIN_WIDTH cannot exceed DOCUMENT_MAX_WIDTH."
+            raise ValueError(msg)
+        if self.document_min_height > self.document_max_height:
+            msg = "DOCUMENT_MIN_HEIGHT cannot exceed DOCUMENT_MAX_HEIGHT."
+            raise ValueError(msg)
+        if self.selfie_min_width > self.selfie_max_width:
+            msg = "SELFIE_MIN_WIDTH cannot exceed SELFIE_MAX_WIDTH."
+            raise ValueError(msg)
+        if self.selfie_min_height > self.selfie_max_height:
+            msg = "SELFIE_MIN_HEIGHT cannot exceed SELFIE_MAX_HEIGHT."
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
     def validate_crypto_settings(self) -> Settings:
         """Reject incomplete key rings and obvious placeholders in deployments."""
         if not self.encryption_keys:
@@ -240,12 +275,6 @@ class Settings(BaseSettings):
             if "*" in self.cors_allowed_origins:
                 msg = "Wildcard CORS origins are forbidden outside development."
                 raise ValueError(msg)
-        if self.document_min_width > self.document_max_width:
-            msg = "DOCUMENT_MIN_WIDTH cannot exceed DOCUMENT_MAX_WIDTH."
-            raise ValueError(msg)
-        if self.document_min_height > self.document_max_height:
-            msg = "DOCUMENT_MIN_HEIGHT cannot exceed DOCUMENT_MAX_HEIGHT."
-            raise ValueError(msg)
         if any(
             not origin.startswith(("http://", "https://")) and origin != "*"
             for origin in self.cors_allowed_origins

@@ -16,7 +16,13 @@ from app.core.enums import AIStatus, RetryStage, StageType
 from app.core.errors import TenantAccessDeniedError
 from app.db.repository import TenantRepository
 from app.db.tenancy import platform_scope, tenant_scope
-from app.modules.cases.models import CaseStageAttempt, CaseStatus, StageResult, VerificationCase
+from app.modules.cases.models import (
+    CaseStageAttempt,
+    CaseStatus,
+    ResubmissionGroup,
+    StageResult,
+    VerificationCase,
+)
 from app.modules.cases.state_machine import assert_valid_case_transition
 
 
@@ -40,7 +46,11 @@ async def case_tenant_scope(
 
 
 async def transition_case_status(
-    session: AsyncSession, case_id: uuid.UUID, target: CaseStatus
+    session: AsyncSession,
+    case_id: uuid.UUID,
+    target: CaseStatus,
+    *,
+    resubmission_group: ResubmissionGroup | None = None,
 ) -> VerificationCase:
     """Lock a case row, validate the state change and persist it.
 
@@ -52,6 +62,12 @@ async def transition_case_status(
         raise TenantAccessDeniedError()
     assert_valid_case_transition(case.status, target)
     case.status = target
+    if target is CaseStatus.RESUBMISSION_REQUIRED:
+        case.resubmission_group = (
+            resubmission_group.value
+            if resubmission_group is not None
+            else ResubmissionGroup.ID.value
+        )
     await session.flush()
     return case
 
@@ -140,6 +156,7 @@ def _map_stage_to_retry(stage: StageType) -> RetryStage:
         StageType.FORGERY_DETECTION: RetryStage.IMAGE_QUALITY,
         StageType.PORTRAIT_EXTRACTION: RetryStage.IMAGE_QUALITY,
         StageType.ID_RESULT: RetryStage.FILE_UPLOAD,
+        StageType.SELFIE_UPLOAD: RetryStage.SELFIE_UPLOAD,
         StageType.SELFIE_QUALITY: RetryStage.SELFIE_QUALITY,
         StageType.LIVENESS: RetryStage.LIVENESS_FACE_MATCH,
         StageType.FACE_MATCH: RetryStage.LIVENESS_FACE_MATCH,

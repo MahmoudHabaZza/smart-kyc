@@ -46,11 +46,20 @@ class CaseStatus(StrEnum):
     ID_VERIFICATION_IN_PROGRESS = "id_verification_in_progress"
     RESUBMISSION_REQUIRED = "resubmission_required"
     ID_VERIFICATION_PASSED = "id_verification_passed"
+    BIOMETRIC_AWAITING_SELFIE = "biometric_awaiting_selfie"
+    BIOMETRIC_VERIFICATION_IN_PROGRESS = "biometric_verification_in_progress"
     BIOMETRIC_VERIFICATION_PASSED = "biometric_verification_passed"
     AUTOMATED_VERIFICATION_IN_PROGRESS = "automated_verification_in_progress"
     PENDING_MANUAL_REVIEW = "pending_manual_review"
     VERIFIED = "verified"
     REJECTED = "rejected"
+
+
+class ResubmissionGroup(StrEnum):
+    """Which part of the flow a ``RESUBMISSION_REQUIRED`` case must repeat."""
+
+    ID = "id"
+    BIOMETRIC = "biometric"
 
 
 class VerificationCase(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
@@ -90,6 +99,16 @@ class VerificationCase(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
     id_failure_codes: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     id_mismatched_fields: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     id_upload_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+    # Step 8 biometric progress. Only stable stage names and reason codes are
+    # stored; no selfie bytes, storage keys or similarity scores are persisted
+    # here or exposed by the progress endpoint.
+    resubmission_group: Mapped[str | None] = mapped_column(String(32))
+    biometric_current_stage: Mapped[str | None] = mapped_column(String(64))
+    biometric_failure_codes: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    selfie_upload_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     # Abuse prevention: total attempts for this national ID across cases.
     national_id_attempt_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)

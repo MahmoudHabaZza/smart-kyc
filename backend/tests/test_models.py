@@ -28,6 +28,7 @@ EXPECTED_TENANT_TABLES = {
     "documents",
     "decisions",
     "scoring_configs",
+    "biometric_thresholds",
     "personal_info_corrections",
 }
 
