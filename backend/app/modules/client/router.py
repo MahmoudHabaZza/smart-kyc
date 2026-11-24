@@ -21,7 +21,18 @@ from app.core.time import as_utc
 from app.db.session import get_db_session
 from app.modules.audit.service import record_request
 from app.modules.banks.deps import BankAppContext, get_bank_app_context
-from app.modules.cases.models import CaseStageAttempt, CaseStatus, Document, VerificationCase
+from app.modules.cases.models import (
+    CaseStageAttempt,
+    CaseStatus,
+    Document,
+    ResubmissionGroup,
+    VerificationCase,
+)
+from app.modules.client.biometric_upload import (
+    biometric_attempts_remaining,
+    start_biometric_verification,
+    upload_selfie,
+)
 from app.modules.client.deps import ClientContext, get_client_session_context
 from app.modules.client.document_upload import (
     recent_upload_error_codes,
@@ -48,7 +59,9 @@ from app.storage.service import EncryptedFileStore
 bank_router = APIRouter(prefix="/bank", tags=["bank"])
 client_router = APIRouter(prefix="/client", tags=["client"])
 
-RequiredAction = Literal["UPLOAD_NEW_ID_IMAGE", "CORRECT_PERSONAL_DATA", "WAIT", "NONE"]
+RequiredAction = Literal[
+    "UPLOAD_NEW_ID_IMAGE", "CORRECT_PERSONAL_DATA", "CAPTURE_NEW_SELFIE", "WAIT", "NONE"
+]
 
 
 class CreateSessionRequest(BaseModel):
@@ -99,6 +112,10 @@ class SessionStatusResponse(BaseModel):
     id_current_stage: str | None = None
     id_failure_codes: list[str] = Field(default_factory=list)
     id_mismatched_fields: list[str] = Field(default_factory=list)
+    biometric_current_stage: str | None = None
+    biometric_failure_codes: list[str] = Field(default_factory=list)
+    biometric_attempts_remaining: dict[str, int] = Field(default_factory=dict)
+    total_selfie_uploads: int = 0
     required_action: RequiredAction = "NONE"
     total_uploads_remaining: int = 0
     expires_at: datetime
@@ -167,6 +184,29 @@ class IdDocumentUploadResponse(BaseModel):
     next_step: str
 
 
+class BiometricStartResponse(BaseModel):
+    """Idempotent capture instructions and remaining attempts."""
+
+    case_id: uuid.UUID
+    case_status: str
+    capture_instructions: list[str]
+    attempts_remaining: dict[str, int]
+    idempotent: bool
+
+
+class SelfieUploadResponse(BaseModel):
+    """Confirmation for one encrypted selfie version (no scores or keys)."""
+
+    document_id: uuid.UUID
+    case_id: uuid.UUID
+    case_status: str
+    version: int
+    checksum_sha256: str
+    duplicate_selfie_hash: bool
+    selfie_equals_id_image: bool
+    next_step: str
+
+
 def get_redeem_limiter(redis: Redis = Depends(get_redis)) -> FixedWindowLimiter:
     """Per-IP limiter for the public redemption endpoint."""
     settings = get_settings()
@@ -200,12 +240,33 @@ def get_id_upload_limiter(redis: Redis = Depends(get_redis)) -> FixedWindowLimit
     )
 
 
-def _required_action(case: VerificationCase | None, failure_codes: list[str]) -> RequiredAction:
+def get_selfie_upload_limiter(redis: Redis = Depends(get_redis)) -> FixedWindowLimiter:
+    """Separate fixed-window limiter for selfie uploads (session and IP keys)."""
+    settings = get_settings()
+    return FixedWindowLimiter(
+        redis,
+        namespace="selfie-upload",
+        max_hits=settings.selfie_upload_max_requests,
+        window_seconds=settings.selfie_upload_window_seconds,
+    )
+
+
+def _required_action(
+    case: VerificationCase | None,
+    failure_codes: list[str],
+    biometric_failure_codes: list[str] | None = None,
+) -> RequiredAction:
     """Map non-sensitive progress to the next client action."""
     if case is None:
         return "NONE"
-    if ErrorCode.TOTAL_UPLOAD_LIMIT_EXCEEDED.value in failure_codes:
+    biometric_codes = biometric_failure_codes or []
+    if ErrorCode.TOTAL_UPLOAD_LIMIT_EXCEEDED.value in {*failure_codes, *biometric_codes}:
         return "NONE"
+    if case.status is CaseStatus.BIOMETRIC_AWAITING_SELFIE or (
+        case.status is CaseStatus.RESUBMISSION_REQUIRED
+        and case.resubmission_group == ResubmissionGroup.BIOMETRIC.value
+    ):
+        return "CAPTURE_NEW_SELFIE"
     if case.status in {CaseStatus.READY_FOR_ID_VERIFICATION, CaseStatus.RESUBMISSION_REQUIRED}:
         if any(code.startswith(ErrorCode.DATA_MISMATCH.value) for code in failure_codes):
             return "CORRECT_PERSONAL_DATA"
@@ -213,6 +274,7 @@ def _required_action(case: VerificationCase | None, failure_codes: list[str]) ->
     if case.status in {
         CaseStatus.ID_VERIFICATION_IN_PROGRESS,
         CaseStatus.ID_VERIFICATION_PASSED,
+        CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS,
         CaseStatus.BIOMETRIC_VERIFICATION_PASSED,
         CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS,
         CaseStatus.PENDING_MANUAL_REVIEW,
@@ -359,8 +421,13 @@ async def get_session_status(
         await recent_upload_error_codes(session, target_id=case.id) if case is not None else []
     )
     failure_codes = list(case.id_failure_codes) if case is not None else []
+    biometric_failure_codes = list(case.biometric_failure_codes) if case is not None else []
+    biometric_remaining = (
+        await biometric_attempts_remaining(session, case) if case is not None else {}
+    )
     mismatched_fields = list(case.id_mismatched_fields) if case is not None else []
     upload_count = case.id_upload_count if case is not None else 0
+    selfie_upload_count = case.selfie_upload_count if case is not None else 0
     return SessionStatusResponse(
         session_id=entity.id,
         session_status=entity.status,
@@ -373,7 +440,11 @@ async def get_session_status(
         id_current_stage=case.id_current_stage if case is not None else None,
         id_failure_codes=failure_codes,
         id_mismatched_fields=mismatched_fields,
-        required_action=_required_action(case, failure_codes),
+        biometric_current_stage=case.biometric_current_stage if case is not None else None,
+        biometric_failure_codes=biometric_failure_codes,
+        biometric_attempts_remaining=biometric_remaining,
+        total_selfie_uploads=selfie_upload_count,
+        required_action=_required_action(case, failure_codes, biometric_failure_codes),
         total_uploads_remaining=max(0, settings.max_total_id_uploads - upload_count),
         expires_at=entity.expires_at,
         return_url=entity.return_url,
@@ -538,5 +609,85 @@ async def id_document(
         version=outcome.version,
         checksum_sha256=outcome.checksum_sha256,
         duplicate_document_hash=outcome.duplicate_document_hash,
+        next_step=outcome.next_step,
+    )
+
+
+@client_router.post(
+    "/biometric/start",
+    response_model=BiometricStartResponse,
+    summary="Start biometric verification",
+)
+async def biometric_start(
+    request: Request,
+    context: ClientContext = Depends(get_client_session_context),
+    session: AsyncSession = Depends(get_db_session),
+) -> BiometricStartResponse:
+    """Idempotently enter biometric capture after a passed ID check."""
+    outcome = await start_biometric_verification(
+        session,
+        entity=context.verification_session,
+        request=request,
+    )
+    return BiometricStartResponse(
+        case_id=outcome.case_id,
+        case_status=outcome.case_status.value,
+        capture_instructions=list(outcome.capture_instructions),
+        attempts_remaining=outcome.attempts_remaining,
+        idempotent=outcome.idempotent,
+    )
+
+
+@client_router.post(
+    "/selfie", response_model=SelfieUploadResponse, summary="Upload one encrypted selfie"
+)
+async def selfie_upload(
+    request: Request,
+    file: UploadFile = File(..., description="One JPEG, PNG or WebP selfie"),
+    context: ClientContext = Depends(get_client_session_context),
+    session: AsyncSession = Depends(get_db_session),
+    limiter: FixedWindowLimiter = Depends(get_selfie_upload_limiter),
+    store: EncryptedFileStore = Depends(get_document_store),
+) -> SelfieUploadResponse:
+    """Validate, encrypt and persist one selfie for liveness and face match."""
+    entity: VerificationSession = context.verification_session
+    session_allowed = await limiter.allow(f"session:{entity.id}")
+    ip = request.client.host if request.client else "unknown"
+    ip_allowed = await limiter.allow(f"ip:{ip}")
+    if not (session_allowed and ip_allowed):
+        raise AppError(
+            ErrorCode.RATE_LIMITED,
+            "Too many selfie uploads for this session or address.",
+            status_code=429,
+        )
+
+    case = (
+        await session.execute(
+            select(VerificationCase).where(VerificationCase.session_id == entity.id)
+        )
+    ).scalar_one_or_none()
+    if case is None:
+        raise AppError(
+            ErrorCode.BIOMETRIC_NOT_ALLOWED,
+            "Personal information must be submitted before a selfie upload.",
+            status_code=409,
+        )
+
+    outcome = await upload_selfie(
+        session,
+        case=case,
+        entity=entity,
+        upload=file,
+        request=request,
+        store=store,
+    )
+    return SelfieUploadResponse(
+        document_id=outcome.document_id,
+        case_id=outcome.case_id,
+        case_status=outcome.case_status.value,
+        version=outcome.version,
+        checksum_sha256=outcome.checksum_sha256,
+        duplicate_selfie_hash=outcome.duplicate_selfie_hash,
+        selfie_equals_id_image=outcome.selfie_equals_id_image,
         next_step=outcome.next_step,
     )

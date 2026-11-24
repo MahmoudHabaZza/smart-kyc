@@ -30,6 +30,7 @@ ALLOWED_CASE_TRANSITIONS: dict[CaseStatus, frozenset[CaseStatus]] = {
         {
             CaseStatus.READY_FOR_ID_VERIFICATION,
             CaseStatus.ID_VERIFICATION_IN_PROGRESS,
+            CaseStatus.BIOMETRIC_AWAITING_SELFIE,
             CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS,
             CaseStatus.RESUBMISSION_REQUIRED,
             CaseStatus.PENDING_MANUAL_REVIEW,

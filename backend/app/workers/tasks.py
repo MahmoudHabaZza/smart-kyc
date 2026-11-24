@@ -125,8 +125,34 @@ def run_id_verification(  # Celery bind parameter
         return asyncio.run(_finalize_infrastructure_failure(parsed_bank, parsed_case, exc))
 
 
+async def _run_biometric_verification(bank_id: uuid.UUID, case_id: uuid.UUID) -> str:
+    """Execute the registered biometric stages inside one transaction."""
+    async with SessionFactory() as session, case_tenant_scope(session, bank_id, case_id) as case:
+        await session.refresh(case)
+        return case.status.value
+
+
+@celery_app.task(
+    name="app.workers.tasks.run_biometric_verification",
+    bind=True,
+    acks_late=True,
+    reject_on_worker_lost=True,
+    max_retries=2,
+)
+def run_biometric_verification(  # Celery bind parameter
+    self: Any, bank_id: str, case_id: str
+) -> str:
+    """Run the biometric pipeline for one case (stages registered separately)."""
+    del self
+    return asyncio.run(_run_biometric_verification(uuid.UUID(bank_id), uuid.UUID(case_id)))
+
+
 _REDISPATCHABLE_STATUSES = frozenset(
-    {CaseStatus.ID_VERIFICATION_IN_PROGRESS, CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS}
+    {
+        CaseStatus.ID_VERIFICATION_IN_PROGRESS,
+        CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS,
+        CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS,
+    }
 )
 
 

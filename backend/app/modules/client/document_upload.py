@@ -375,7 +375,13 @@ async def recent_upload_error_codes(
     session: AsyncSession, *, target_id: uuid.UUID, limit: int = 5
 ) -> list[str]:
     """Return the latest stable reason codes only (never filenames or PII)."""
-    actions = [AuditAction.ID_DOCUMENT_REJECTED_INVALID, AuditAction.RETRY_LIMIT_EXCEEDED]
+    actions = [
+        AuditAction.ID_DOCUMENT_REJECTED_INVALID,
+        AuditAction.SELFIE_DOCUMENT_REJECTED_INVALID,
+        AuditAction.RETRY_LIMIT_EXCEEDED,
+        AuditAction.TOTAL_UPLOAD_LIMIT_EXCEEDED,
+        AuditAction.BIOMETRIC_TOTAL_UPLOAD_LIMIT_EXCEEDED,
+    ]
     with platform_scope():
         rows = (
             (

@@ -119,6 +119,7 @@ class Settings(BaseSettings):
     selfie_allowed_formats: list[str] = Field(
         default_factory=lambda: ["JPEG", "PNG", "WEBP"], min_length=1
     )
+    selfie_retention_days: int = Field(default=90, gt=0)
     selfie_upload_max_requests: int = Field(default=20, gt=0)
     selfie_upload_window_seconds: int = Field(default=300, gt=0)
     # Total selfie uploads per case, including rejected image attempts.

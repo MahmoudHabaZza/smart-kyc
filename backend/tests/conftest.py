@@ -166,6 +166,22 @@ def dispatched_id_verifications(
 
 
 @pytest.fixture
+def dispatched_biometric_verifications(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[uuid.UUID, uuid.UUID]]:
+    """Capture after-commit biometric dispatch instead of contacting Redis."""
+    calls: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+    def fake_dispatch(bank_id: uuid.UUID, case_id: uuid.UUID) -> None:
+        calls.append((bank_id, case_id))
+
+    from app.modules.client import biometric_upload
+
+    monkeypatch.setattr(biometric_upload, "dispatch_biometric_verification", fake_dispatch)
+    return calls
+
+
+@pytest.fixture
 def document_store(tmp_path: Path) -> EncryptedFileStore:
     """Per-test encrypted store rooted in a temporary directory."""
     return EncryptedFileStore(LocalFileSystemStorage(tmp_path / "documents"))
@@ -178,6 +194,7 @@ def api_client(
     fake_redis: FakeRedis,
     document_store: EncryptedFileStore,
     dispatched_id_verifications: list[tuple[uuid.UUID, uuid.UUID]],
+    dispatched_biometric_verifications: list[tuple[uuid.UUID, uuid.UUID]],
 ) -> Iterator[TestClient]:
     """API client wired to the test database and the in-memory Redis double."""
 
