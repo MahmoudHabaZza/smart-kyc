@@ -63,11 +63,27 @@ async def _apply_controls() -> MockScenario:
     return scenario
 
 
+_SELFIE_QUALITY_FAILURES: dict[MockScenario, str] = {
+    MockScenario.SELFIE_NO_FACE: "face_presence",
+    MockScenario.SELFIE_FACE_NOT_VISIBLE: "face_visibility",
+    MockScenario.SELFIE_LOW_RESOLUTION: "resolution",
+    MockScenario.SELFIE_POOR_LIGHTING: "lighting",
+    MockScenario.SELFIE_BLURRY: "blur",
+    MockScenario.SELFIE_FACE_NOT_CENTERED: "face_position",
+}
+
+
 def _quality(mode: ImageMode, scenario: MockScenario) -> ImageQualityResult:
     keys = DOCUMENT_QUALITY_KEYS if mode is ImageMode.DOCUMENT else SELFIE_QUALITY_KEYS
     values = dict.fromkeys(keys, 0.94)
     status = AIStatus.PASS
-    if scenario is MockScenario.LOW_QUALITY:
+    if mode is ImageMode.SELFIE and scenario in _SELFIE_QUALITY_FAILURES:
+        values[_SELFIE_QUALITY_FAILURES[scenario]] = 0.22
+        status = AIStatus.FAIL
+    elif scenario is MockScenario.SELFIE_QUALITY_BORDERLINE and mode is ImageMode.SELFIE:
+        values = dict.fromkeys(keys, 0.72)
+        status = AIStatus.REVIEW
+    elif scenario is MockScenario.LOW_QUALITY:
         low_keys = ("blur", "resolution") if mode is ImageMode.DOCUMENT else ("blur", "lighting")
         values.update(dict.fromkeys(low_keys, 0.22))
         status = AIStatus.REVIEW

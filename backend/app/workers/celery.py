@@ -30,6 +30,7 @@ celery_app.conf.update(
     # Heavy AI work is isolated on its own queue so it scales independently.
     task_routes={
         "app.workers.tasks.run_id_verification": {"queue": "ai"},
+        "app.workers.tasks.run_biometric_verification": {"queue": "ai"},
     },
     task_soft_time_limit=settings.ai_task_soft_time_limit_seconds,
     task_time_limit=settings.ai_task_time_limit_seconds,

@@ -83,6 +83,9 @@ ALLOWED_CASE_TRANSITIONS: dict[CaseStatus, frozenset[CaseStatus]] = {
     ),
     CaseStatus.PENDING_MANUAL_REVIEW: frozenset(
         {
+            # A reviewer may resume an already captured selfie. The caller
+            # validates the case is a biometric review before using this edge.
+            CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS,
             CaseStatus.VERIFIED,
             CaseStatus.REJECTED,
             CaseStatus.RESUBMISSION_REQUIRED,

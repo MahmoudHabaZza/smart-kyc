@@ -14,7 +14,7 @@ from app.core.enums import AuditAction, AuditActorType
 from app.db.tenancy import platform_scope, tenant_scope
 from app.modules.audit.models import AuditLog
 from app.modules.cases.models import CaseStatus, VerificationCase
-from app.modules.client import document_upload
+from app.modules.client import biometric_upload, document_upload
 from app.workers import tasks
 from app.workers.celery import celery_app
 from tests.test_step6_pipeline import _seed_case
@@ -58,6 +58,43 @@ def test_watchdog_is_registered_on_beat() -> None:
     assert entry["task"] == "app.workers.tasks.redispatch_stuck_cases"
     assert entry["schedule"] == get_settings().stuck_case_scan_seconds
     assert tasks.redispatch_stuck_cases.name == "app.workers.tasks.redispatch_stuck_cases"
+    assert (
+        celery_app.conf.task_routes["app.workers.tasks.run_biometric_verification"]["queue"] == "ai"
+    )
+
+
+async def test_stale_biometric_case_is_redispatched_to_biometric_task(
+    monkeypatch: Any,
+    session_factory: async_sessionmaker[AsyncSession],
+    seeded: dict[str, Any],
+) -> None:
+    id_calls: list[tuple[uuid.UUID, uuid.UUID]] = []
+    biometric_calls: list[tuple[uuid.UUID, uuid.UUID]] = []
+    monkeypatch.setattr(
+        document_upload,
+        "dispatch_id_verification",
+        lambda bank_id, case_id: id_calls.append((bank_id, case_id)),
+    )
+    monkeypatch.setattr(
+        biometric_upload,
+        "dispatch_biometric_verification",
+        lambda bank_id, case_id: biometric_calls.append((bank_id, case_id)),
+    )
+    monkeypatch.setattr(tasks, "SessionFactory", session_factory)
+    case = await _seed_case(
+        session_factory,
+        seeded["bank_a"],
+        status=CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS,
+        national_id="10000000000009",
+    )
+    await _make_stale(session_factory, seeded["bank_a"], case.id)
+
+    assert await tasks._redispatch_stuck_cases() == 1
+    assert id_calls == []
+    assert biometric_calls == [(seeded["bank_a"], case.id)]
+    assert (await _audits(session_factory, case.id))[
+        0
+    ].action == AuditAction.CASE_REDISPATCHED.value
 
 
 async def test_stale_case_is_redispatched_with_its_persisted_bank(

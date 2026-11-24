@@ -18,6 +18,15 @@ class MockScenario(StrEnum):
     FORGERY_SUSPICIOUS = "forgery_suspicious"
     LIVENESS_BORDERLINE = "liveness_borderline"
     LIVENESS_SUSPICIOUS = "liveness_suspicious"
+    # Each selfie-quality code has one deterministic scenario so tests can
+    # exercise its bank-threshold branch without patching provider internals.
+    SELFIE_NO_FACE = "selfie_no_face"
+    SELFIE_FACE_NOT_VISIBLE = "selfie_face_not_visible"
+    SELFIE_LOW_RESOLUTION = "selfie_low_resolution"
+    SELFIE_POOR_LIGHTING = "selfie_poor_lighting"
+    SELFIE_BLURRY = "selfie_blurry"
+    SELFIE_FACE_NOT_CENTERED = "selfie_face_not_centered"
+    SELFIE_QUALITY_BORDERLINE = "selfie_quality_borderline"
     FACE_AMBIGUOUS = "face_ambiguous"
     FACE_LOW = "face_low"
     NO_FACE_FOUND = "no_face_found"

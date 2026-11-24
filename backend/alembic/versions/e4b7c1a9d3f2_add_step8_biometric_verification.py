@@ -53,9 +53,7 @@ def upgrade() -> None:
         op.execute(f"ALTER TYPE stage_type ADD VALUE IF NOT EXISTS '{value}'")
 
     op.add_column("verification_cases", sa.Column("resubmission_group", sa.String(32)))
-    op.add_column(
-        "verification_cases", sa.Column("biometric_current_stage", sa.String(64))
-    )
+    op.add_column("verification_cases", sa.Column("biometric_current_stage", sa.String(64)))
     op.add_column(
         "verification_cases",
         sa.Column(
@@ -64,12 +62,15 @@ def upgrade() -> None:
     )
     op.add_column(
         "verification_cases",
-        sa.Column(
-            "selfie_upload_count", sa.Integer(), nullable=False, server_default=sa.text("0")
-        ),
+        sa.Column("selfie_upload_count", sa.Integer(), nullable=False, server_default=sa.text("0")),
     )
     op.alter_column("verification_cases", "biometric_failure_codes", server_default=None)
     op.alter_column("verification_cases", "selfie_upload_count", server_default=None)
+    # One active selfie per case, across workers and restarts.
+    op.execute(
+        "CREATE UNIQUE INDEX uq_documents_active_selfie_per_case ON documents (case_id) "
+        "WHERE kind = 'selfie' AND status = 'active'"
+    )
 
     op.create_table(
         "biometric_thresholds",
@@ -123,6 +124,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Remove Step 8 tables/columns; enum labels remain for deployed safety."""
+    op.execute("DROP INDEX IF EXISTS uq_documents_active_selfie_per_case")
     op.drop_index(op.f("ix_biometric_thresholds_bank_id"), table_name="biometric_thresholds")
     op.drop_table("biometric_thresholds")
     op.drop_column("verification_cases", "selfie_upload_count")

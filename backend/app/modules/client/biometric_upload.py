@@ -8,9 +8,12 @@ are written to progress columns, audit metadata or logs.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
+from asyncio import AbstractEventLoop
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from weakref import WeakKeyDictionary
 
 from fastapi import Request, UploadFile
 from sqlalchemy import select
@@ -30,9 +33,9 @@ from app.core.enums import (
 )
 from app.core.errors import AppError, ErrorCode
 from app.core.logging import get_logger
-from app.db.tenancy import platform_scope, require_bank_id
+from app.db.tenancy import platform_scope, require_bank_id, tenant_scope
 from app.db.transaction import queue_after_commit
-from app.modules.audit.service import record_request
+from app.modules.audit.service import record, record_request
 from app.modules.cases.models import CaseStatus, Document, ResubmissionGroup, VerificationCase
 from app.modules.cases.service import attempts_for, record_stage_result, register_failure
 from app.modules.cases.state_machine import transition_case
@@ -261,13 +264,47 @@ async def enqueue_biometric_verification(
         case = await session.get(VerificationCase, case_id)
     if case is None:
         raise AppError(ErrorCode.NOT_FOUND, "Verification case not found.", status_code=404)
-    if case.status is not CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS:
-        transition_case(case, CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS)
-    case.biometric_current_stage = StageType.SELFIE_QUALITY.value
-    await session.flush()
     bank_id = case.bank_id
+    with tenant_scope(bank_id):
+        if case.status is not CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS:
+            transition_case(case, CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS)
+        case.biometric_current_stage = StageType.SELFIE_QUALITY.value
+        await session.flush()
     queue_after_commit(session, lambda: dispatch_biometric_verification(bank_id, case_id))
     return case
+
+
+async def reviewer_resubmit_biometrics(session: AsyncSession, case_id: uuid.UUID) -> CaseStatus:
+    """Resume a biometric manual review without consuming any retry counters.
+
+    A reviewer may re-run the already captured selfie. This hook deliberately
+    does not touch ``CaseStageAttempt`` rows or ``selfie_upload_count``; the
+    caller commits the queued pipeline dispatch in the same transaction.
+    """
+    with platform_scope():
+        case = await session.get(VerificationCase, case_id)
+    if case is None:
+        raise AppError(ErrorCode.NOT_FOUND, "Verification case not found.", status_code=404)
+    if case.status is not CaseStatus.PENDING_MANUAL_REVIEW:
+        raise AppError(
+            ErrorCode.BIOMETRIC_NOT_ALLOWED,
+            "Only a biometric manual review can be resumed by a reviewer.",
+            status_code=409,
+            details={"case_status": case.status.value},
+        )
+    case.biometric_failure_codes = []
+    bank_id = case.bank_id
+    resumed = await enqueue_biometric_verification(session, case_id)
+    await record(
+        session,
+        action=AuditAction.REVIEWER_RESUBMISSION_NO_RETRY.value,
+        target_type="verification_case",
+        target_id=case_id,
+        bank_id=bank_id,
+        actor_type=AuditActorType.SYSTEM,
+        metadata={"status": resumed.status.value, "stage": StageType.SELFIE_QUALITY.value},
+    )
+    return resumed.status
 
 
 async def _enforce_total_upload_limit(
@@ -422,6 +459,30 @@ async def _selfie_equals_id_image(
     return checksum in set(checksums)
 
 
+_selfie_upload_locks: WeakKeyDictionary[
+    AbstractEventLoop, dict[tuple[uuid.UUID, uuid.UUID], asyncio.Lock]
+] = WeakKeyDictionary()
+
+
+def _selfie_upload_lock(bank_id: uuid.UUID, case_id: uuid.UUID) -> asyncio.Lock:
+    """Serialise concurrent uploads for one case within this API process.
+
+    The partial unique index on active selfies is the cross-worker guarantee;
+    this loop-scoped lock keeps a stale case read from racing a newer version.
+    """
+    loop = asyncio.get_running_loop()
+    locks = _selfie_upload_locks.get(loop)
+    if locks is None:
+        locks = {}
+        _selfie_upload_locks[loop] = locks
+    key = (bank_id, case_id)
+    lock = locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        locks[key] = lock
+    return lock
+
+
 async def upload_selfie(
     session: AsyncSession,
     *,
@@ -432,126 +493,135 @@ async def upload_selfie(
     store: EncryptedFileStore,
 ) -> SelfieUploadOutcome:
     """Validate, encrypt and atomically persist exactly one selfie version."""
-    if case.status not in _UPLOAD_ALLOWED_STATUSES or (
-        case.status is CaseStatus.RESUBMISSION_REQUIRED
-        and case.resubmission_group not in {None, ResubmissionGroup.BIOMETRIC.value}
-    ):
-        raise AppError(
-            ErrorCode.BIOMETRIC_NOT_ALLOWED,
-            "This case is not ready for selfie upload.",
-            status_code=409,
-            details={"case_status": case.status.value},
+    async with _selfie_upload_lock(case.bank_id, case.id):
+        # The router loads the case before acquiring the lock; refresh so a
+        # competing upload's committed version is never overwritten.
+        await session.refresh(case)
+        if case.status not in _UPLOAD_ALLOWED_STATUSES or (
+            case.status is CaseStatus.RESUBMISSION_REQUIRED
+            and case.resubmission_group not in {None, ResubmissionGroup.BIOMETRIC.value}
+        ):
+            raise AppError(
+                ErrorCode.BIOMETRIC_NOT_ALLOWED,
+                "This case is not ready for selfie upload.",
+                status_code=409,
+                details={"case_status": case.status.value},
+            )
+        portrait = await _active_document(session, case_id=case.id, kind=DocumentKind.ID_PORTRAIT)
+        if portrait is None:
+            raise AppError(
+                ErrorCode.ID_VERIFICATION_REQUIRED,
+                "ID verification must produce an active portrait before biometrics.",
+                status_code=409,
+            )
+
+        bank_id = require_bank_id()
+        await _enforce_total_upload_limit(session, case=case, entity=entity, request=request)
+
+        try:
+            validated = await validate_selfie_upload(upload)
+        except FileValidationError as error:
+            await _reject_invalid_upload(
+                session, case=case, entity=entity, request=request, error=error
+            )
+            raise
+
+        settings = get_settings()
+        duplicate = await _has_duplicate_selfie_hash(
+            session, bank_id=bank_id, case_id=case.id, checksum=validated.sha256
         )
-    portrait = await _active_document(session, case_id=case.id, kind=DocumentKind.ID_PORTRAIT)
-    if portrait is None:
-        raise AppError(
-            ErrorCode.ID_VERIFICATION_REQUIRED,
-            "ID verification must produce an active portrait before biometrics.",
-            status_code=409,
+        equals_id = await _selfie_equals_id_image(
+            session, case_id=case.id, checksum=validated.sha256
         )
+        previous = await _active_document(session, case_id=case.id, kind=DocumentKind.SELFIE)
+        version = previous.version + 1 if previous is not None else 1
+        attempt_number = await attempts_for(session, case, RetryStage.SELFIE_UPLOAD) + 1
+        stored: str | None = None
 
-    bank_id = require_bank_id()
-    await _enforce_total_upload_limit(session, case=case, entity=entity, request=request)
+        try:
+            written = await store.write(bank_id, case.id, validated.content)
+            stored = written.storage_key
+            if previous is not None:
+                # Release the partial unique index before inserting the next
+                # active selfie, so only one version is ever active.
+                previous.status = DocumentStatus.SUPERSEDED
+                await session.flush()
+                await record_request(
+                    session,
+                    request,
+                    action=AuditAction.SELFIE_DOCUMENT_SUPERSEDED,
+                    target_type="document",
+                    target_id=previous.id,
+                    bank_id=bank_id,
+                    actor_type=AuditActorType.SYSTEM,
+                    metadata={"version": previous.version},
+                )
 
-    try:
-        validated = await validate_selfie_upload(upload)
-    except FileValidationError as error:
-        await _reject_invalid_upload(
-            session, case=case, entity=entity, request=request, error=error
-        )
-        raise
+            document = Document(
+                bank_id=bank_id,
+                case_id=case.id,
+                kind=DocumentKind.SELFIE,
+                version=version,
+                attempt_number=attempt_number,
+                storage_key=written.storage_key,
+                key_version=written.key_version,
+                content_type=validated.content_type,
+                width=validated.width,
+                height=validated.height,
+                size_bytes=len(validated.content),
+                checksum_sha256=validated.sha256,
+                status=DocumentStatus.ACTIVE,
+                delete_after=datetime.now(UTC) + timedelta(days=settings.selfie_retention_days),
+            )
+            session.add(document)
+            await session.flush()
 
-    settings = get_settings()
-    duplicate = await _has_duplicate_selfie_hash(
-        session, bank_id=bank_id, case_id=case.id, checksum=validated.sha256
-    )
-    equals_id = await _selfie_equals_id_image(session, case_id=case.id, checksum=validated.sha256)
-    previous = await _active_document(session, case_id=case.id, kind=DocumentKind.SELFIE)
-    version = previous.version + 1 if previous is not None else 1
-    attempt_number = await attempts_for(session, case, RetryStage.SELFIE_UPLOAD) + 1
-    stored: str | None = None
-
-    try:
-        written = await store.write(bank_id, case.id, validated.content)
-        stored = written.storage_key
-        document = Document(
-            bank_id=bank_id,
-            case_id=case.id,
-            kind=DocumentKind.SELFIE,
-            version=version,
-            attempt_number=attempt_number,
-            storage_key=written.storage_key,
-            key_version=written.key_version,
-            content_type=validated.content_type,
-            width=validated.width,
-            height=validated.height,
-            size_bytes=len(validated.content),
-            checksum_sha256=validated.sha256,
-            status=DocumentStatus.ACTIVE,
-            delete_after=datetime.now(UTC) + timedelta(days=settings.selfie_retention_days),
-        )
-        session.add(document)
-        await session.flush()
-
-        if previous is not None:
-            previous.status = DocumentStatus.SUPERSEDED
+            indicators = {
+                **validated.indicators,
+                "duplicate_selfie_hash": duplicate,
+                "selfie_equals_id_image": equals_id,
+            }
+            await record_stage_result(
+                session,
+                case,
+                StageType.SELFIE_UPLOAD,
+                score=1.0,
+                status=AIStatus.PASS,
+                indicators=indicators,
+            )
             await record_request(
                 session,
                 request,
-                action=AuditAction.SELFIE_DOCUMENT_SUPERSEDED,
+                action=AuditAction.SELFIE_DOCUMENT_UPLOADED,
                 target_type="document",
-                target_id=previous.id,
+                target_id=document.id,
                 bank_id=bank_id,
                 actor_type=AuditActorType.SYSTEM,
-                metadata={"version": previous.version},
+                metadata={
+                    "version": version,
+                    "document_kind": DocumentKind.SELFIE.value,
+                    "duplicate_selfie_hash": duplicate,
+                    "selfie_equals_id_image": equals_id,
+                },
             )
 
-        indicators = {
-            **validated.indicators,
-            "duplicate_selfie_hash": duplicate,
-            "selfie_equals_id_image": equals_id,
-        }
-        await record_stage_result(
-            session,
-            case,
-            StageType.SELFIE_UPLOAD,
-            score=1.0,
-            status=AIStatus.PASS,
-            indicators=indicators,
-        )
-        await record_request(
-            session,
-            request,
-            action=AuditAction.SELFIE_DOCUMENT_UPLOADED,
-            target_type="document",
-            target_id=document.id,
-            bank_id=bank_id,
-            actor_type=AuditActorType.SYSTEM,
-            metadata={
-                "version": version,
-                "document_kind": DocumentKind.SELFIE.value,
-                "duplicate_selfie_hash": duplicate,
-                "selfie_equals_id_image": equals_id,
-            },
-        )
+            # A new selfie always restarts the full biometric pipeline.
+            case.biometric_failure_codes = []
+            case = await enqueue_biometric_verification(session, case.id)
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            if stored is not None:
+                await store.delete(stored)
+            raise
 
-        # A new selfie always restarts the full biometric pipeline from quality.
-        case.biometric_failure_codes = []
-        case = await enqueue_biometric_verification(session, case.id)
-        await session.commit()
-    except Exception:
-        await session.rollback()
-        if stored is not None:
-            await store.delete(stored)
-        raise
-
-    return SelfieUploadOutcome(
-        document_id=document.id,
-        case_id=case.id,
-        case_status=case.status,
-        version=version,
-        checksum_sha256=validated.sha256,
-        duplicate_selfie_hash=duplicate,
-        selfie_equals_id_image=equals_id,
-        next_step="biometric_verification_in_progress",
-    )
+        return SelfieUploadOutcome(
+            document_id=document.id,
+            case_id=case.id,
+            case_status=case.status,
+            version=version,
+            checksum_sha256=validated.sha256,
+            duplicate_selfie_hash=duplicate,
+            selfie_equals_id_image=equals_id,
+            next_step="biometric_verification_in_progress",
+        )

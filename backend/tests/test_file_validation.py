@@ -13,6 +13,7 @@ from app.core.errors import ErrorCode, FileErrorCode
 from app.modules.client.file_validation import (
     FileValidationError,
     validate_image_upload,
+    validate_selfie_upload,
 )
 
 
@@ -157,3 +158,49 @@ async def test_exif_orientation_gps_and_metadata_are_stripped() -> None:
     with Image.open(BytesIO(result.content)) as normalised:
         assert not dict(normalised.getexif())
         assert 34853 not in normalised.getexif()
+
+
+async def test_selfie_validation_is_independent_from_id_upload_limits() -> None:
+    """Selfie validation reads only ``SELFIE_*`` settings."""
+    result = await validate_selfie_upload(
+        _upload(_image("PNG")),
+        settings=_settings(document_max_upload_bytes=1, document_min_width=9000),
+    )
+    assert result.detected_format == "PNG"
+    assert result.content.startswith(b"\xff\xd8\xff")
+
+
+def _animated_webp() -> bytes:
+    frames = [Image.new("RGB", (400, 300), "red"), Image.new("RGB", (400, 300), "blue")]
+    buffer = BytesIO()
+    frames[0].save(
+        buffer, format="WEBP", save_all=True, append_images=frames[1:], duration=100, loop=0
+    )
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("payload", "overrides", "expected"),
+    [
+        (b"", {}, FileErrorCode.REQUIRED),
+        (_image("PNG"), {"selfie_max_upload_bytes": 64}, FileErrorCode.TOO_LARGE),
+        (_image("PNG"), {"selfie_allowed_formats": ["JPEG"]}, FileErrorCode.UNSUPPORTED_FORMAT),
+        (_image("PNG")[:40], {}, FileErrorCode.CORRUPT),
+        (_animated_webp(), {}, FileErrorCode.ANIMATED),
+        (_image("PNG", size=(100, 100)), {}, FileErrorCode.DIMENSIONS_INVALID),
+        (
+            _image("PNG", size=(2000, 2000)),
+            {"selfie_max_pixels": 1000},
+            FileErrorCode.PIXELS_EXCEEDED,
+        ),
+        (_image("PNG", size=(3000, 300)), {}, FileErrorCode.ASPECT_RATIO_INVALID),
+    ],
+)
+async def test_selfie_validation_rejects_every_hardening_reason(
+    payload: bytes, overrides: dict[str, object], expected: FileErrorCode
+) -> None:
+    """The selfie profile enforces every Step 5-style image rule."""
+    with pytest.raises(FileValidationError) as error:
+        await validate_selfie_upload(_upload(payload), settings=_settings(**overrides))
+    assert error.value.code is ErrorCode.INVALID_FILE
+    assert error.value.reason is expected

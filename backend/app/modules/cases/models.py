@@ -18,6 +18,7 @@ from sqlalchemy import (
     Integer,
     String,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy import (
     Enum as SAEnum,
@@ -105,9 +106,7 @@ class VerificationCase(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
     # here or exposed by the progress endpoint.
     resubmission_group: Mapped[str | None] = mapped_column(String(32))
     biometric_current_stage: Mapped[str | None] = mapped_column(String(64))
-    biometric_failure_codes: Mapped[list[str]] = mapped_column(
-        JSON, nullable=False, default=list
-    )
+    biometric_failure_codes: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     selfie_upload_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     # Abuse prevention: total attempts for this national ID across cases.
@@ -171,6 +170,15 @@ class Document(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
     __tablename__ = "documents"
     __table_args__ = (
         Index("ix_documents_bank_checksum", "bank_id", "checksum_sha256"),
+        # Exactly one selfie version may be active per case. Combined with the
+        # per-case upload lock, this prevents a lost update across workers.
+        Index(
+            "uq_documents_active_selfie_per_case",
+            "case_id",
+            unique=True,
+            sqlite_where=text("kind = 'selfie' AND status = 'active'"),
+            postgresql_where=text("kind = 'selfie' AND status = 'active'"),
+        ),
         CheckConstraint("version > 0", name="ck_document_version_positive"),
         CheckConstraint("attempt_number > 0", name="ck_document_attempt_positive"),
     )

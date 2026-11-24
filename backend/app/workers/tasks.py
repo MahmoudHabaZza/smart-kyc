@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from asyncio import AbstractEventLoop
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import select
 
@@ -27,6 +29,7 @@ from app.modules.cases.service import case_tenant_scope, transition_case_status
 from app.modules.sessions.service import expire_stale_sessions
 from app.storage.cleanup import delete_orphaned_files
 from app.storage.deps import get_document_store
+from app.workers.biometric_stages import BIOMETRIC_VERIFICATION_STAGES
 from app.workers.celery import celery_app
 from app.workers.id_stages import ID_VERIFICATION_STAGES
 from app.workers.pipeline import (
@@ -125,11 +128,41 @@ def run_id_verification(  # Celery bind parameter
         return asyncio.run(_finalize_infrastructure_failure(parsed_bank, parsed_case, exc))
 
 
+_biometric_run_locks: WeakKeyDictionary[
+    AbstractEventLoop, dict[tuple[uuid.UUID, uuid.UUID], asyncio.Lock]
+] = WeakKeyDictionary()
+
+
+def _biometric_run_lock(bank_id: uuid.UUID, case_id: uuid.UUID) -> asyncio.Lock:
+    """Serialise duplicate in-process deliveries for the same case.
+
+    PostgreSQL row locks serialise workers sharing a database. This loop-scoped
+    lock additionally makes concurrent local deliveries deterministic and keeps
+    SQLite-backed tests faithful to that single-writer behaviour.
+    """
+    loop = asyncio.get_running_loop()
+    locks = _biometric_run_locks.get(loop)
+    if locks is None:
+        locks = {}
+        _biometric_run_locks[loop] = locks
+    key = (bank_id, case_id)
+    lock = locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        locks[key] = lock
+    return lock
+
+
 async def _run_biometric_verification(bank_id: uuid.UUID, case_id: uuid.UUID) -> str:
     """Execute the registered biometric stages inside one transaction."""
-    async with SessionFactory() as session, case_tenant_scope(session, bank_id, case_id) as case:
-        await session.refresh(case)
-        return case.status.value
+    async with _biometric_run_lock(bank_id, case_id), SessionFactory() as session:
+        runner = PipelineRunner(BIOMETRIC_VERIFICATION_STAGES, store=get_document_store())
+        summary = await runner.run(session, bank_id=bank_id, case_id=case_id)
+        # Commit while the tenant context is still active so new
+        # tenant-owned rows (stage results, decisions) flush safely.
+        with tenant_scope(bank_id):
+            await session.commit()
+        return summary.final_status.value
 
 
 @celery_app.task(
@@ -142,9 +175,17 @@ async def _run_biometric_verification(bank_id: uuid.UUID, case_id: uuid.UUID) ->
 def run_biometric_verification(  # Celery bind parameter
     self: Any, bank_id: str, case_id: str
 ) -> str:
-    """Run the biometric pipeline for one case (stages registered separately)."""
-    del self
-    return asyncio.run(_run_biometric_verification(uuid.UUID(bank_id), uuid.UUID(case_id)))
+    """Run the ordered selfie pipeline with the same fail-safe as ID checks."""
+    parsed_bank = uuid.UUID(bank_id)
+    parsed_case = uuid.UUID(case_id)
+    try:
+        return asyncio.run(_run_biometric_verification(parsed_bank, parsed_case))
+    except InfrastructureError as exc:
+        max_retries = int(self.max_retries or 0)
+        if int(self.request.retries) < max_retries:
+            countdown = min(2 ** int(self.request.retries), 30)
+            raise self.retry(exc=exc, countdown=countdown) from exc
+        return asyncio.run(_finalize_infrastructure_failure(parsed_bank, parsed_case, exc))
 
 
 _REDISPATCHABLE_STATUSES = frozenset(
@@ -174,6 +215,7 @@ async def _stuck_case_candidates(
 
 async def _redispatch_stuck_cases() -> int:
     """Re-queue lost pipeline runs; fail safe after the configured limit."""
+    from app.modules.client import biometric_upload
     from app.modules.client.document_upload import dispatch_id_verification
 
     settings = get_settings()
@@ -216,10 +258,17 @@ async def _redispatch_stuck_cases() -> int:
                         metadata={"redispatch_count": case.redispatch_count},
                     )
 
+                    is_biometric = case.status is CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS
+
                     def dispatch_now(
-                        q_bank: uuid.UUID = bank_id, q_case: uuid.UUID = case_id
+                        q_bank: uuid.UUID = bank_id,
+                        q_case: uuid.UUID = case_id,
+                        q_biometric: bool = is_biometric,
                     ) -> None:
-                        dispatch_id_verification(q_bank, q_case)
+                        if q_biometric:
+                            biometric_upload.dispatch_biometric_verification(q_bank, q_case)
+                        else:
+                            dispatch_id_verification(q_bank, q_case)
 
                     queue_after_commit(session, dispatch_now)
                 await session.commit()

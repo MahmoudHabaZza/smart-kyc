@@ -197,8 +197,6 @@ class AuditAction(StrEnum):
     BIOMETRIC_RESULT_FAILED = "biometric_result_failed"
     BIOMETRIC_VERIFICATION_PASSED = "biometric_verification_passed"
     BIOMETRIC_VERIFICATION_MANUAL_REVIEW = "biometric_verification_manual_review"
-    BIOMETRIC_VERIFICATION_RESUBMISSION_REQUIRED = (
-        "biometric_verification_resubmission_required"
-    )
+    BIOMETRIC_VERIFICATION_RESUBMISSION_REQUIRED = "biometric_verification_resubmission_required"
     BIOMETRIC_AUTOMATED_HANDOFF = "biometric_automated_handoff"
     REVIEWER_RESUBMISSION_NO_RETRY = "reviewer_resubmission_no_retry"
