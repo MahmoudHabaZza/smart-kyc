@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.ai.scenario_store import ALL_COMPONENTS, clear_override, set_override
 from app.ai.scenarios import MockScenario
 from app.core.config import get_settings
-from app.core.enums import DocumentKind, DocumentStatus, RetryStage
+from app.core.enums import DocumentKind, DocumentStatus, RetryStage, StageType
 from app.core.errors import ErrorCode
 from app.db.tenancy import platform_scope, tenant_scope
 from app.modules.audit.models import AuditLog
@@ -28,10 +28,11 @@ from app.modules.cases.models import (
     VerificationCase,
 )
 from app.modules.cases.service import transition_case_status
+from app.modules.client import document_upload
 from app.modules.client.correction import PersonalInfoCorrection
 from app.modules.consent.notices import CONSENT_NOTICE_VERSION
 from app.modules.scoring.models import ScoringConfig
-from app.workers import tasks
+from app.workers import id_stages, tasks
 
 _VALID_ID = "29505011412379"
 _OTHER_ADDRESS = "45 Tahrir Street, Cairo"
@@ -139,9 +140,11 @@ def _patch_task(
     monkeypatch.setattr(tasks, "get_document_store", lambda: document_store)
 
 
-async def _run_pipeline(bank_id: uuid.UUID, case_id: uuid.UUID) -> str:
+async def _run_pipeline(
+    bank_id: uuid.UUID, case_id: uuid.UUID, start_stage: str | None = None
+) -> str:
     """Execute the real task coroutine the Celery task delegates to."""
-    return await tasks._run_id_verification(bank_id, case_id)
+    return await tasks._run_id_verification(bank_id, case_id, start_stage)
 
 
 async def _set_scenario(
@@ -461,7 +464,7 @@ async def test_correction_endpoint_reencrypts_history_and_redispatchs(
     monkeypatch: pytest.MonkeyPatch,
     dispatched_id_verifications: list[tuple[uuid.UUID, uuid.UUID]],
 ) -> None:
-    """A full validated correction restarts the pipeline from resubmission."""
+    """A correction preserves OCR and resumes at data comparison only."""
     bank_id = seeded["bank_a"]
     _patch_task(monkeypatch, session_factory, document_store)
     token, case_id = _case_via_api(api_client, bank_api_keys["a"])
@@ -472,6 +475,46 @@ async def test_correction_endpoint_reencrypts_history_and_redispatchs(
     before = _progress(api_client, token)
     assert before["required_action"] == "CORRECT_PERSONAL_DATA"
     assert len(dispatched_id_verifications) == 1
+    # Simulate OCR having already read the correct (new) address: correction
+    # changes only the entered value, so the preserved snapshot can now match.
+    async with session_factory() as session:
+        with tenant_scope(bank_id):
+            case = await session.get(VerificationCase, case_id)
+            assert case is not None
+            case.ocr_data = {
+                "national_id": _VALID_ID,
+                "full_name": _NAME,
+                "date_of_birth": "1995-05-01",
+                "gender": "male",
+                "address": _OTHER_ADDRESS,
+            }
+            await session.commit()
+    ocr_before = (await _case_snapshot(session_factory, bank_id, case_id))["ocr_data"]
+    assert ocr_before is not None
+    initial_rows = await _stage_rows(session_factory, bank_id, case_id)
+    assert [stage for stage, _ in initial_rows] == list(_STAGE_ORDER[:3])
+
+    provider_calls: list[tuple[str, str]] = []
+    original_call_provider = id_stages._call_provider
+
+    async def recording_call_provider(
+        context: Any, *, component: Any, operation: str, image: bytes
+    ) -> Any:
+        provider_calls.append((component.value, operation))
+        return await original_call_provider(
+            context, component=component, operation=operation, image=image
+        )
+
+    monkeypatch.setattr(id_stages, "_call_provider", recording_call_provider)
+
+    staged_dispatches: list[tuple[uuid.UUID, uuid.UUID, str | None]] = []
+
+    def capture_dispatch(
+        dispatch_bank: uuid.UUID, dispatch_case: uuid.UUID, start_stage: str | None = None
+    ) -> None:
+        staged_dispatches.append((dispatch_bank, dispatch_case, start_stage))
+
+    monkeypatch.setattr(document_upload, "dispatch_id_verification", capture_dispatch)
 
     response = api_client.post(
         "/client/personal-info/correction",
@@ -484,13 +527,12 @@ async def test_correction_endpoint_reencrypts_history_and_redispatchs(
     assert body["case_status"] == CaseStatus.ID_VERIFICATION_IN_PROGRESS.value
     assert body["next_step"] == "id_verification_in_progress"
     assert body["national_id_masked"].startswith(_VALID_ID[:2])
-    assert len(dispatched_id_verifications) == 2
-    assert dispatched_id_verifications[-1] == (bank_id, case_id)
+    assert staged_dispatches == [(bank_id, case_id, StageType.DATA_COMPARISON.value)]
 
     snapshot = await _case_snapshot(session_factory, bank_id, case_id)
     assert snapshot["status"] is CaseStatus.ID_VERIFICATION_IN_PROGRESS
-    assert snapshot["ocr_data"] is None
-    assert snapshot["current_stage"] is None
+    assert snapshot["ocr_data"] == ocr_before
+    assert snapshot["current_stage"] == "data_comparison"
     assert snapshot["failure_codes"] == []
     assert snapshot["mismatched_fields"] == []
 
@@ -529,7 +571,41 @@ async def test_correction_endpoint_reencrypts_history_and_redispatchs(
     assert correction_events
 
     await _clear_scenario(session_factory, bank_id, case_id)
-    assert await _run_pipeline(bank_id, case_id) == CaseStatus.ID_VERIFICATION_PASSED.value
+    assert await _run_pipeline(bank_id, case_id, "data_comparison") == (
+        CaseStatus.ID_VERIFICATION_PASSED.value
+    )
+
+    # Proof 1: OCR was extracted by the first run only, never by correction.
+    assert provider_calls
+    assert all(
+        component != "ocr" and operation != "extract" for component, operation in provider_calls
+    )
+    assert {component for component, _ in provider_calls} <= {"forgery", "face_match"}
+
+    # Proof 2: only the original data_correction counter exists; correction run
+    # does not consume quality/OCR/liveness counters.
+    async with session_factory() as session:
+        with tenant_scope(bank_id):
+            counters = {
+                row.stage.value: row.attempts
+                for row in (
+                    await session.execute(
+                        select(CaseStageAttempt).where(CaseStageAttempt.case_id == case_id)
+                    )
+                ).scalars()
+            }
+    assert counters == {RetryStage.DATA_CORRECTION.value: 1}
+
+    # Proof 3: stage history keeps exactly one earlier quality/OCR row each.
+    rows_after = await _stage_rows(session_factory, bank_id, case_id)
+    assert [stage for stage, _ in rows_after[len(initial_rows) :]] == [
+        "data_comparison",
+        "forgery_detection",
+        "portrait_extraction",
+        "id_result",
+    ]
+    assert [stage for stage, _ in rows_after].count("image_quality") == 1
+    assert [stage for stage, _ in rows_after].count("ocr_extraction") == 1
 
 
 async def test_correction_requires_resubmission_and_full_validation(

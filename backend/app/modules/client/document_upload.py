@@ -65,23 +65,35 @@ class UploadOutcome:
     next_step: str
 
 
-def dispatch_id_verification(bank_id: uuid.UUID, case_id: uuid.UUID) -> None:
+def dispatch_id_verification(
+    bank_id: uuid.UUID, case_id: uuid.UUID, start_stage: str | None = None
+) -> None:
     """Send IDs only to the dedicated AI queue after the upload commits."""
     # Imported lazily so API startup does not import the worker task registry.
     from app.workers.tasks import run_id_verification
 
-    run_id_verification.apply_async(args=[str(bank_id), str(case_id)], queue="ai")
+    args = [str(bank_id), str(case_id)]
+    if start_stage is not None:
+        args.append(start_stage)
+    run_id_verification.apply_async(args=args, queue="ai")
 
 
-async def enqueue_id_verification(session: AsyncSession, case_id: uuid.UUID) -> VerificationCase:
+async def enqueue_id_verification(
+    session: AsyncSession, case_id: uuid.UUID, *, start_stage: StageType | None = None
+) -> VerificationCase:
     """Mark the case in progress and queue the pipeline after commit.
 
-    Callers are unchanged from Step 5. Loading under ``platform_scope`` makes the
-    hook usable from any caller; the bank is always taken from the case row.
-    If the surrounding transaction rolls back, the after-commit callback is
-    discarded and no task is dispatched.
+    Callers are unchanged from Step 5 unless they explicitly request a
+    ``start_stage``. Loading under ``platform_scope`` makes the hook usable from
+    any caller; the bank is always taken from the case row. If the surrounding
+    transaction rolls back, the after-commit callback is discarded and no task
+    is dispatched.
     """
-    log.info("hook.enqueue_id_verification", case_id=str(case_id))
+    log.info(
+        "hook.enqueue_id_verification",
+        case_id=str(case_id),
+        start_stage=start_stage.value if start_stage is not None else None,
+    )
     with platform_scope():
         case = await session.get(VerificationCase, case_id)
     if case is None:
@@ -89,7 +101,13 @@ async def enqueue_id_verification(session: AsyncSession, case_id: uuid.UUID) -> 
     transition_case(case, CaseStatus.ID_VERIFICATION_IN_PROGRESS)
     await session.flush()
     bank_id = case.bank_id
-    queue_after_commit(session, lambda: dispatch_id_verification(bank_id, case_id))
+    if start_stage is None:
+        queue_after_commit(session, lambda: dispatch_id_verification(bank_id, case_id))
+    else:
+        queued_stage = start_stage.value
+        queue_after_commit(
+            session, lambda: dispatch_id_verification(bank_id, case_id, queued_stage)
+        )
     return case
 
 

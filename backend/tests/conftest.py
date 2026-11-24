@@ -151,7 +151,12 @@ def dispatched_id_verifications(
     """Capture after-commit dispatch instead of contacting a real Redis broker."""
     calls: list[tuple[uuid.UUID, uuid.UUID]] = []
 
-    def fake_dispatch(bank_id: uuid.UUID, case_id: uuid.UUID) -> None:
+    def fake_dispatch(
+        bank_id: uuid.UUID, case_id: uuid.UUID, start_stage: str | None = None
+    ) -> None:
+        # Existing assertions keep the original two-field shape; correction
+        # tests override this fixture hook to inspect ``start_stage``.
+        del start_stage
         calls.append((bank_id, case_id))
 
     from app.modules.client import document_upload

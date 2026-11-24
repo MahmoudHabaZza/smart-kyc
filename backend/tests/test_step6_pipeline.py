@@ -604,8 +604,12 @@ def test_task_payload_is_identifiers_only() -> None:
     import inspect
 
     signature = inspect.signature(tasks.run_id_verification.run)
-    assert set(signature.parameters) == {"bank_id", "case_id"}
-    assert all(parameter.annotation == "str" for parameter in signature.parameters.values())
+    # The optional stage name is a stable pipeline label, never case data.
+    assert set(signature.parameters) == {"bank_id", "case_id", "start_stage"}
+    assert signature.parameters["bank_id"].annotation == "str"
+    assert signature.parameters["case_id"].annotation == "str"
+    assert signature.parameters["start_stage"].annotation == "str | None"
+    assert signature.parameters["start_stage"].default is None
 
 
 def test_ai_error_result_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:

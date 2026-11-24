@@ -240,8 +240,20 @@ class PipelineRunner:
         self._store = store
 
     async def run(
-        self, session: AsyncSession, *, bank_id: uuid.UUID, case_id: uuid.UUID
+        self,
+        session: AsyncSession,
+        *,
+        bank_id: uuid.UUID,
+        case_id: uuid.UUID,
+        start_from: StageType | None = None,
     ) -> PipelineSummary:
+        """Run registered stages in order, optionally resuming at one stage.
+
+        ``start_from`` skips earlier stages entirely: their providers are not
+        called, their results are not written, and their retry counters are not
+        touched. It is used by personal-data correction to re-run only
+        ``data_comparison`` against the preserved OCR snapshot.
+        """
         async with case_tenant_scope(session, bank_id, case_id) as case:
             executed = 0
             final_status = case.status
@@ -254,7 +266,17 @@ class PipelineRunner:
                     case_id=case_id, final_status=final_status, stages_executed=0
                 )
 
-            for stage in self._stages:
+            stages = self._stages
+            if start_from is not None:
+                indexes = [index for index, stage in enumerate(stages) if stage.name is start_from]
+                if not indexes:
+                    raise InfrastructureError(
+                        f"Stage {start_from.value} is not registered in this pipeline",
+                        stage=start_from,
+                    )
+                stages = stages[indexes[0] :]
+
+            for stage in stages:
                 if case.status is not stage.allowed_entry_status:
                     # Duplicate delivery / stale task: no stage writes.
                     await self._audit_noop(session, case, bank_id, "status_guard")

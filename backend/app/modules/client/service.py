@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.crypto import blind_index
-from app.core.enums import AuditAction, AuditActorType, DecisionOutcome, DecisionSource
+from app.core.enums import AuditAction, AuditActorType, DecisionOutcome, DecisionSource, StageType
 from app.core.errors import AppError, ErrorCode, FieldIssue
 from app.core.time import as_utc
 from app.db.tenancy import require_bank_id
@@ -409,7 +409,7 @@ async def correct_personal_info(
     payload: dict[str, str],
     request: Request,
 ) -> PersonalInfoCorrectionOutcome:
-    """Validate and encrypt one correction, then restart ID verification."""
+    """Validate and encrypt one correction, then re-run data comparison."""
     case = (
         await session.execute(
             select(VerificationCase).where(VerificationCase.session_id == entity.id)
@@ -521,15 +521,17 @@ async def correct_personal_info(
     case.national_id = info.national_id
     case.national_id_blind_index = blind_index(info.national_id)
     case.gender = info.gender
-    case.ocr_data = None
-    case.id_current_stage = None
+    # The OCR snapshot is deliberately preserved: correction must re-run only
+    # data_comparison against the values already extracted from the ID image.
+    # Clearing progress and failure codes is safe; discarding OCR is not.
+    case.id_current_stage = StageType.DATA_COMPARISON.value
     case.id_failure_codes = []
     case.id_mismatched_fields = []
 
     # Imported lazily to keep the upload module free of client-service imports.
     from app.modules.client.document_upload import enqueue_id_verification
 
-    case = await enqueue_id_verification(session, case.id)
+    case = await enqueue_id_verification(session, case.id, start_stage=StageType.DATA_COMPARISON)
     return PersonalInfoCorrectionOutcome(
         session_id=entity.id,
         case_id=case.id,

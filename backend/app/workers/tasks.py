@@ -16,7 +16,7 @@ from typing import Any
 from sqlalchemy import select
 
 from app.core.config import get_settings
-from app.core.enums import AuditAction, AuditActorType
+from app.core.enums import AuditAction, AuditActorType, StageType
 from app.core.time import as_utc
 from app.db.session import SessionFactory
 from app.db.tenancy import platform_scope, tenant_scope
@@ -62,11 +62,19 @@ def process_case(bank_id: str, case_id: str) -> str:
     return asyncio.run(_process_case(uuid.UUID(bank_id), uuid.UUID(case_id)))
 
 
-async def _run_id_verification(bank_id: uuid.UUID, case_id: uuid.UUID) -> str:
+async def _run_id_verification(
+    bank_id: uuid.UUID, case_id: uuid.UUID, start_stage: str | None = None
+) -> str:
     """Execute the registered ID stages inside one database transaction."""
+    parsed_start = StageType(start_stage) if start_stage is not None else None
     async with SessionFactory() as session:
         runner = PipelineRunner(ID_VERIFICATION_STAGES, store=get_document_store())
-        summary = await runner.run(session, bank_id=bank_id, case_id=case_id)
+        if parsed_start is None:
+            summary = await runner.run(session, bank_id=bank_id, case_id=case_id)
+        else:
+            summary = await runner.run(
+                session, bank_id=bank_id, case_id=case_id, start_from=parsed_start
+            )
         # The tenant context must still be active when the ORM flushes pending
         # tenant-owned rows at commit time.
         with tenant_scope(bank_id):
@@ -94,19 +102,21 @@ async def _finalize_infrastructure_failure(
     reject_on_worker_lost=True,
     max_retries=2,
 )
-def run_id_verification(self: Any, bank_id: str, case_id: str) -> str:  # Celery bind parameter
+def run_id_verification(  # Celery bind parameter
+    self: Any, bank_id: str, case_id: str, start_stage: str | None = None
+) -> str:
     """Run the AI pipeline for one case.
 
-    Only ``bank_id`` and ``case_id`` cross the queue boundary. The tenant is
-    resolved from the persisted case row, not trusted from the payload. AI
-    ERROR/REVIEW results are final verdicts for this task and are never
-    retried; only infrastructure failures use Celery backoff, and the last one
-    produces ``PENDING_MANUAL_REVIEW`` with ``AI_PROCESSING_FAILURE``.
+    Only identifiers and an optional registered start stage cross the queue
+    boundary. The tenant is resolved from the persisted case row, not trusted
+    from the payload. AI ERROR/REVIEW results are final verdicts for this task
+    and are never retried; only infrastructure failures use Celery backoff, and
+    the last one produces ``PENDING_MANUAL_REVIEW`` with ``AI_PROCESSING_FAILURE``.
     """
     parsed_bank = uuid.UUID(bank_id)
     parsed_case = uuid.UUID(case_id)
     try:
-        return asyncio.run(_run_id_verification(parsed_bank, parsed_case))
+        return asyncio.run(_run_id_verification(parsed_bank, parsed_case, start_stage))
     except InfrastructureError as exc:
         max_retries = int(self.max_retries or 0)
         if int(self.request.retries) < max_retries:
