@@ -63,6 +63,36 @@ def test_name_validation_and_normalisation() -> None:
     ).is_valid
 
 
+def test_arabic_name_variants_that_must_match_normalize_identically() -> None:
+    canonical = normalize_name("أحمد محمد")
+    must_match = (
+        "أَحْمَدُ مُحَمَّدٌ",  # Arabic diacritics are removed.
+        "أحمد   محمد",  # Repeated whitespace is collapsed.
+        "أحمد\u200f محمد",  # Format marks are removed.
+    )
+    assert canonical == "أحمد محمد"
+    assert all(normalize_name(variant) == canonical for variant in must_match)
+    assert all(
+        validate_personal_info(_payload(full_name=variant), min_age_years=18, today=_TODAY).is_valid
+        for variant in must_match
+    )
+
+
+def test_arabic_name_variants_that_must_not_match_are_rejected() -> None:
+    canonical = normalize_name("أحمد محمد")
+    must_not_match = (
+        "أحمد محمود",  # Different second name.
+        "محمد أحمد",  # Reversed name order.
+        "أحمد محمد علي",  # Extra name component.
+        "أحمد ١٢٣",  # Arabic-Indic digits are still digits.
+    )
+    assert all(normalize_name(variant) != canonical for variant in must_not_match)
+    assert _codes(_payload(full_name="أحمد محمود")) == set()
+    assert _codes(_payload(full_name="محمد أحمد")) == set()
+    assert _codes(_payload(full_name="أحمد محمد علي")) == set()
+    assert FieldErrorCode.NAME_FORMAT in _codes(_payload(full_name="أحمد ١٢٣"))
+
+
 def test_date_of_birth_rules() -> None:
     assert FieldErrorCode.DOB_FORMAT in _codes(_payload(date_of_birth="not-a-date"))
     assert FieldErrorCode.DOB_FUTURE in _codes(_payload(date_of_birth="2030-01-01"))

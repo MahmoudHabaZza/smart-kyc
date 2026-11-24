@@ -433,9 +433,10 @@ virtual environment.
     deriving a correction `reason_code`.
   - Correction reuses the full `PersonalInfoRequest` validation, persists
     encrypted before/after snapshots in `PersonalInfoCorrection`, records only
-    stable changed field names, clears OCR/progress state, reuses the
-    personal-information limiter and re-dispatches only from
-    `RESUBMISSION_REQUIRED`.
+    stable changed field names, preserves the existing encrypted OCR snapshot,
+    clears stale progress/failure codes only, reuses the personal-information
+    limiter and re-dispatches only from `RESUBMISSION_REQUIRED`, resuming at
+    `data_comparison` (see Step 7.1 below).
   - `MockScenario.OCR_MISMATCH` now returns structurally valid but different
     PII. This lets `ocr_extraction` pass so `data_comparison` is the failing
     gate, while the Step 6 assertion that the extracted national ID differs
@@ -449,3 +450,116 @@ virtual environment.
 - Open TODOs: real ID/biometric providers, a platform admin API for
   `id_thresholds`, reviewer/manual-decision APIs and bank callback delivery
   remain out of scope for this mock-only step.
+
+### Step 7.1 — Housekeeping
+
+- Commits:
+  - `320e35d` `fix(step-7.1): resume correction at data comparison only`
+    (housekeeping a)
+  - `test(step-7.1): document and prove the requested Step 7 evidence`
+    (this commit, housekeeping b)
+  - `docs(step-7.1): add dev disk hygiene note` (housekeeping c, follows this
+    commit)
+- No new tag; `step-7-id-verification` remains on the final Step 7 commit.
+
+#### 7.1a — Correction flow: exact behaviour and proof
+
+- Before the fix, `correct_personal_info` set `case.ocr_data = None`, cleared
+  `id_current_stage`/`id_failure_codes`/`id_mismatched_fields`, and called
+  `enqueue_id_verification(session, case.id)` with no start stage. The worker
+  consequently ran the full pipeline again:
+  `image_quality` → `ocr_extraction` → `data_comparison` →
+  `forgery_detection` → `portrait_extraction` → `id_result`. That re-called the
+  OCR provider, appended new image-quality/OCR stage rows and could consume
+  their retry counters.
+- Today, correction keeps the existing encrypted OCR snapshot, clears only the
+  stale failure codes and mismatched field names, sets `id_current_stage` to
+  `data_comparison`, and queues `start_stage="data_comparison"`.
+  `PipelineRunner.run(start_from=...)` skips earlier registered stages entirely;
+  only `data_comparison` and the stages after it execute. The corrected personal
+  values are compared against the OCR values from the original ID image. No
+  re-OCR, re-quality check or re-forgery check happens, and only the
+  `data_correction` counter can change on that run.
+- Proof test (all three required assertions in one test):
+  `tests/test_step7_id_verification.py::test_correction_endpoint_reencrypts_history_and_redispatchs`.
+  It records provider calls and asserts no `ocr` component / `extract`
+  operation after correction, asserts the complete counter map is exactly
+  `{"data_correction": 1}`, and asserts the post-correction stage history
+  appends only `data_comparison`, `forgery_detection`, `portrait_extraction`
+  and `id_result` with still exactly one earlier `image_quality` and one
+  `ocr_extraction` row.
+- Supporting payload/safety assertion:
+  `tests/test_step7_id_verification.py::test_correction_requires_resubmission_and_full_validation`.
+
+#### 7.1b — Requested Step 7 evidence (exact test names)
+
+1. Arabic name variants that MUST match and MUST NOT match:
+   - MUST match:
+     `tests/test_client_validation.py::test_arabic_name_variants_that_must_match_normalize_identically`.
+     It asserts that `أحمد محمد` equals `أَحْمَدُ مُحَمَّدٌ`, `أحمد   محمد`
+     and `أحمد\u200f محمد` after diacritic/format-mark removal and whitespace
+     collapsing, and that all four spellings validate successfully.
+   - MUST NOT match:
+     `tests/test_client_validation.py::test_arabic_name_variants_that_must_not_match_are_rejected`.
+     It asserts that `أحمد محمود`, `محمد أحمد`, `أحمد محمد علي` and
+     `أحمد ١٢٣` are different from `أحمد محمد`; the first three remain valid
+     but distinct names, while the Arabic-Indic digit variant returns
+     `NAME_FORMAT`.
+   - Earlier matrix retained:
+     `tests/test_client_validation.py::test_name_validation_and_normalisation`.
+2. Stuck-case redispatch success and max-redispatch manual-review fallback:
+   - Success:
+     `tests/test_step6_watchdog.py::test_stale_case_is_redispatched_with_its_persisted_bank`.
+   - Maximum exceeded:
+     `tests/test_step6_watchdog.py::test_limit_exceeded_fails_safe_and_does_not_redispatch`.
+   - Per-bank scope and ignored cases:
+     `tests/test_step6_watchdog.py::test_redispatches_are_scoped_per_case_bank`
+     and `tests/test_step6_watchdog.py::test_fresh_and_non_in_progress_cases_are_ignored`.
+   - Defaults and Beat registration:
+     `tests/test_step6_watchdog.py::test_watchdog_settings_have_safe_defaults`
+     and `tests/test_step6_watchdog.py::test_watchdog_is_registered_on_beat`.
+3. End-to-end HTTP tests and execution mode:
+   - `tests/test_step7_id_verification.py::test_scenario_stops_at_the_first_non_passed_gate`
+   - `tests/test_step7_id_verification.py::test_happy_path_encrypts_ocr_snapshot_and_portrait_crop`
+   - `tests/test_step7_id_verification.py::test_data_comparison_consumes_its_own_retry_and_fails_safe`
+   - `tests/test_step7_id_verification.py::test_correction_endpoint_reencrypts_history_and_redispatchs`
+   - `tests/test_step7_id_verification.py::test_correction_requires_resubmission_and_full_validation`
+   - `tests/test_step7_id_verification.py::test_upload_cap_counts_invalid_attempts_and_refuses_the_next_one`
+   - `tests/test_step7_id_verification.py::test_rate_limited_uploads_never_reach_the_upload_counter`
+   - `tests/test_step7_id_verification.py::test_id_thresholds_are_loaded_per_bank`
+   - `tests/test_step7_id_verification.py::test_celery_task_executes_the_pipeline_directly`
+   - Execution mode: **neither Celery eager mode nor a real worker**. These use
+     the in-process `TestClient`; `tests/conftest.py::dispatched_id_verifications`
+     replaces `document_upload.dispatch_id_verification`, and each test's
+     `_patch_task` replaces `tasks.SessionFactory` / `tasks.get_document_store`.
+     The stage coroutine is then invoked directly through
+     `tasks._run_id_verification(...)` (or the in-process Celery task object in
+     `test_celery_task_executes_the_pipeline_directly`). No
+     `task_always_eager` setting exists in the repository.
+4. Ciphertext checks for OCR data and corrected values:
+   - OCR and portrait at rest:
+     `tests/test_step7_id_verification.py::test_happy_path_encrypts_ocr_snapshot_and_portrait_crop`
+     asserts the decrypted OCR contains the national ID/name while the raw
+     `verification_cases.ocr_data` column contains neither, and that the raw
+     portrait blob is neither a JPEG nor equal to the decrypted crop.
+   - Corrected values:
+     `tests/test_step7_id_verification.py::test_correction_endpoint_reencrypts_history_and_redispatchs`
+     asserts both `personal_info_corrections.previous_values` and
+     `corrected_values` are ciphertext at rest while the ORM reads them back
+     as plaintext.
+   - Supporting encryption coverage:
+     `tests/test_step4.py::test_personal_info_is_encrypted_at_rest_and_absent_from_audit`,
+     `tests/test_encrypted_types.py::test_pii_columns_are_encrypted_at_rest`
+     and `tests/test_storage.py::test_encrypted_file_is_not_an_image_and_contains_no_plaintext`.
+
+- Decisions not in the prompt:
+  - The correction resume point is carried as an optional stable stage label
+    (`data_comparison`) in the Celery payload; no case data, PII, storage key
+    or score crosses the queue boundary.
+  - The corrected-value test simulates OCR having extracted the newly corrected
+    address before correction, because the `OCR_MISMATCH` mock intentionally
+    emits structurally valid but mutually inconsistent PII that cannot be
+    submitted through field validation. The test therefore exercises the real
+    rule: correction changes entered data and comparison reuses the original
+    OCR snapshot.
+- Open TODOs: no Step 7.1 TODOs remain.
