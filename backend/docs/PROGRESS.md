@@ -563,3 +563,213 @@ virtual environment.
     rule: correction changes entered data and comparison reuses the original
     OCR snapshot.
 - Open TODOs: no Step 7.1 TODOs remain.
+
+## Step 8 — Mock-only biometric verification
+
+- Commits:
+  - `8cdaeea` `feat(step-8): add biometric schema and thresholds`
+  - `eea8de5` `feat(step-8): add biometric start and selfie upload`
+  - `1ddb073` `feat(step-8): add mock biometric verification pipeline`
+  - `docs(step-8): record final biometric verification evidence` (this commit)
+- Tag: `step-8-biometric` (annotated, on this commit).
+- `step-7-id-verification` remains on `005b91e`; the Step 7.1 housekeeping
+  commits (`320e35d`, `1a49117`, `5d97f17`) did not move it.
+- Alembic migrations:
+  - Step 8: `e4b7c1a9d3f2` (add Step 8 biometric verification metadata),
+    revises the Step 7 head `d7e9b4c1a3f6`.
+  - `alembic heads` reported `e4b7c1a9d3f2 (head)`. The known full chain is
+    `e7842d51544d`, `9f1c2a7b4d3e`, `5bfb63da55a7`, `b9e4a1c7d2f8`,
+    `c7f3a9b12e64`, `f4a7c2e9b1d8`, `6a1c4d8e2b7f`, `c9e2a4b7d6f1`,
+    `b3f8d5a1c7e2`, `d7e9b4c1a3f6`, `e4b7c1a9d3f2`.
+  - Verification note: `alembic heads` was checked and the full test suite
+    passed; no full PostgreSQL upgrade/downgrade cycle was run for Step 8.
+- Tests after Step 8: **382 passed** with `pytest -q`; the Step 8 client,
+  biometric and file-validation subset is **60 passed**.
+- Quality gates: `ruff check .` passed, `ruff format --check .` passed
+  (148 files), `mypy app` passed (103 source files).
+- Test coverage:
+  - `tests/test_step8_biometric.py` (19 tests) covers the ordered mock stages,
+    every quality/liveness/face-match branch, provider ERROR/timeout, shared
+    retry exhaustion, full restart on a new selfie, bank-scoped duplicate hash,
+    total-upload cap, per-bank thresholds, invalid threshold fail-loud,
+    reviewer resume, duplicate delivery, in-process concurrency, cross-bank
+    denial and the end-to-end privacy boundary.
+  - `tests/test_step8_client.py` (7 tests) covers start eligibility/idempotency,
+    encrypted selfie versioning, three invalid uploads with an unsigned
+    rejection, ineligible sessions/cases, upload hardening reason codes,
+    fixed-window rate limits and the flag-only selfie/ID-image equality check.
+  - `tests/test_step8_thresholds.py` covers valid defaults and inconsistent
+    configuration. `tests/test_step6_ai.py`, `tests/test_step6_watchdog.py` and
+    `tests/test_file_validation.py` were extended for the new mock scenarios,
+    biometric watchdog dispatch and independent selfie validation.
+- New endpoints:
+  - `POST /client/biometric/start` — client JWT. Requires a linked session and
+    case, an eligible pre-biometric status, an active encrypted `ID_PORTRAIT`
+    and no ID resubmission. The first call moves to
+    `biometric_awaiting_selfie`, audits `biometric_started` and returns
+    `idempotent: false`; repeats return `idempotent: true` without a new audit.
+    Invalid session/no case, terminal and post-biometric-ineligible states
+    return `BIOMETRIC_NOT_ALLOWED`; pre-ID states, ID resubmission and a missing
+    portrait return `ID_VERIFICATION_REQUIRED`.
+  - `POST /client/selfie` — client JWT and one multipart field `file`. It
+    validates with independent `SELFIE_*` limits, encrypts a metadata-free
+    image, marks the previous version `SUPERSEDED`, resumes biometric progress
+    at `selfie_quality` and dispatches `run_biometric_verification` after
+    commit. The response contains only document id, case status, version,
+    checksum, two boolean replay flags and `next_step`.
+  - `GET /client/session` — adds `biometric_current_stage`,
+    `biometric_failure_codes`, `biometric_attempts_remaining`
+    (`selfie_upload`, `selfie_quality`, `liveness_face_match`),
+    `total_selfie_uploads` and `required_action`. No PII, storage key or score
+    is exposed.
+- Ordered stages: `selfie_quality` → `liveness` → `face_match` →
+  `biometric_result`; `selfie_upload` is upload telemetry, not a provider gate.
+  `BIOMETRIC_VERIFICATION_STAGES` stops at the first non-`PASSED` outcome.
+- Statuses and counters: `biometric_awaiting_selfie` and
+  `biometric_verification_in_progress`; retry stages `selfie_upload`,
+  `selfie_quality` and the shared `liveness_face_match`; stage types
+  `selfie_upload`, `selfie_quality`, `liveness`, `face_match` and
+  `biometric_result`; `resubmission_group` values `id` and `biometric`.
+  `MAX_STAGE_ATTEMPTS=3` applies to each retry stage.
+- Thresholds: per-bank `biometric_thresholds` JSON, seeded for existing banks
+  and `create_bank`. Defaults are `selfie_quality_min_score`, `face_visibility_min`,
+  `resolution_min`, `lighting_min`, `blur_min`, `position_min`, `presence_min`
+  all `0.70`; `liveness_pass_min=0.80`, `liveness_suspicious_max=0.40`,
+  `face_match_match_min=0.80` and `face_match_ambiguous_min=0.60`. Unknown
+  keys, non-numeric/out-of-range values, `suspicious_max >= pass_min` and
+  `ambiguous_min >= match_min` raise `500 BIOMETRIC_THRESHOLDS_INVALID`.
+- Routing: definite low/suspicious results request a new selfie
+  (`RESUBMISSION_REQUIRED`, group `biometric`); REVIEW/borderline/ambiguous
+  results go to `PENDING_MANUAL_REVIEW`; exhausted retry stages reject directly
+  with an unsigned `Decision`; provider `ERROR`/timeout at any stage goes to
+  `PENDING_MANUAL_REVIEW` with `AI_PROCESSING_FAILURE`, never PASS. A clean run
+  ends at `BIOMETRIC_VERIFICATION_PASSED`; no scoring, government registry,
+  blacklist check or final automated decision runs in this step.
+- Settings: `selfie_max_upload_bytes` (8 MB), `selfie_min_width`/
+  `selfie_min_height` (300), `selfie_max_width`/`selfie_max_height` (8000),
+  `selfie_max_pixels` (40,000,000), `selfie_max_aspect_ratio` (4.0),
+  `selfie_allowed_formats` (JPEG/PNG/WEBP), `selfie_retention_days` (90),
+  `selfie_upload_max_requests` (20), `selfie_upload_window_seconds` (300) and
+  `max_total_selfie_uploads` (6).
+- Error codes: `BIOMETRIC_NOT_ALLOWED`, `ID_VERIFICATION_REQUIRED`,
+  `BIOMETRIC_THRESHOLDS_INVALID`, `SELFIE_FACE_NOT_PRESENT`,
+  `SELFIE_FACE_NOT_VISIBLE`, `SELFIE_LOW_RESOLUTION`, `SELFIE_POOR_LIGHTING`,
+  `SELFIE_BLURRY`, `SELFIE_FACE_NOT_CENTERED`, `SELFIE_QUALITY_INSUFFICIENT`,
+  `LIVENESS_SUSPICIOUS`, `LIVENESS_BORDERLINE`, `FACE_NOT_DETECTED`,
+  `FACE_MATCH_LOW` and `FACE_MATCH_AMBIGUOUS`; reused `INVALID_FILE`,
+  `RATE_LIMITED`, `RETRY_LIMIT_EXCEEDED`, `TOTAL_UPLOAD_LIMIT_EXCEEDED` and
+  `AI_PROCESSING_FAILURE`. Capture guidance codes are
+  `CAPTURE_ONE_CLEAR_FACE_SELFIE`, `LOOK_STRAIGHT_AT_CAMERA`,
+  `ENSURE_EVEN_LIGHTING` and `REMOVE_FACE_COVERINGS`.
+- Audit events: `biometric_started`,
+  `selfie_document_uploaded`, `selfie_document_rejected_invalid`,
+  `selfie_document_superseded`, `biometric_total_upload_limit_exceeded`,
+  `biometric_stage_started`, `selfie_quality_passed`, `selfie_quality_failed`,
+  `liveness_passed`, `liveness_failed`, `face_match_passed`, `face_match_failed`,
+  `biometric_result_passed`, `biometric_result_failed`,
+  `biometric_verification_passed`, `biometric_verification_manual_review`,
+  `biometric_verification_resubmission_required`, `biometric_automated_handoff`,
+  `reviewer_resubmission_no_retry` and reused `retry_limit_exceeded`.
+- New mock scenarios: `selfie_no_face`, `selfie_face_not_visible`,
+  `selfie_low_resolution`, `selfie_poor_lighting`, `selfie_blurry`,
+  `selfie_face_not_centered` and `selfie_quality_borderline`. They are selected
+  only through the dev-gated `ai_scenario_overrides` table/`MockContext`.
+  Stable capture codes and stage telemetry contain no applicant data.
+- Execution mode: the end-to-end tests use in-process `TestClient`, monkeypatched
+  dispatch and direct `tasks._run_biometric_verification(...)` invocation.
+  Neither Celery eager mode nor a real worker is used; no `task_always_eager`
+  setting exists.
+- Housekeeping a/b answers retained from Step 7.1:
+  - a) Before the fix, `correct_personal_info` set `case.ocr_data = None`,
+    cleared progress fields and queued `enqueue_id_verification` with no start
+    stage, so rerunning produced
+    `image_quality` → `ocr_extraction` → `data_comparison` →
+    `forgery_detection` → `portrait_extraction` → `id_result`. Today it preserves
+    the OCR snapshot, clears only `id_failure_codes`/`id_mismatched_fields`,
+    sets `id_current_stage=data_comparison`, queues
+    `start_stage=data_comparison`, and `PipelineRunner.run(start_from=...)`
+    skips earlier stages.
+  - b) Arabic MUST match:
+    `tests/test_client_validation.py::test_arabic_name_variants_that_must_match_normalize_identically`;
+    MUST NOT match:
+    `tests/test_client_validation.py::test_arabic_name_variants_that_must_not_match_are_rejected`.
+    Watchdog success/limit:
+    `tests/test_step6_watchdog.py::test_stale_case_is_redispatched_with_its_persisted_bank`
+    and `tests/test_step6_watchdog.py::test_limit_exceeded_fails_safe_and_does_not_redispatch`.
+    E2E mode is `TestClient` plus monkeypatched dispatch and direct task
+    invocation, as stated above.
+- Decisions not in the prompt:
+  - Prior retained decisions: `BLIND_INDEX_KEY` is the national-ID HMAC key
+    (there is no `NATIONAL_ID_HMAC_KEY`); Egyptian national IDs validate only
+    the published structure, with no invented check digit; PostgreSQL enum
+    values are retained on downgrade.
+  - Step 6 retains `asyncio.wait_for`, `AI_CALL_TIMEOUT_SECONDS=10.0`,
+    synchronous providers via `asyncio.to_thread` that are discarded on return,
+    and Celery limits as backstops only.
+  - Mock-only controls stay in `MockContext` outside provider signatures; only
+    provider `"mock"` is registered; `ai_scenario_overrides` is dev-gated unless
+    `ALLOW_MOCK_AI_IN_PROD=true`; mid-verification failures fail safe; broker
+    failures after commit are logged and swallowed; workers commit inside
+    `tenant_scope(bank_id)`.
+  - Watchdog defaults remain `STUCK_CASE_AFTER_SECONDS=300`,
+    `STUCK_CASE_SCAN_SECONDS=60.0` and `MAX_CASE_REDISPATCHES=2`, with
+    `case.redispatch_queued`/`case.redispatch_limit_exceeded` audits.
+  - Step 7 stage order and fail-safe gates are unchanged; persistent mismatch
+    still uses `DATA_MISMATCH_PERSISTENT`; OCR remains encrypted in
+    `VerificationCase.ocr_data` and portrait bytes only in encrypted
+    `ID_PORTRAIT` documents.
+  - Team product choices for Step 8: exactly one selfie feeds liveness and face
+    match; every new selfie restarts the whole biometric pipeline; only
+    exhausted attempts reject directly; every other non-clean outcome is
+    manual review; no government, blacklist, scoring-engine or final-decision
+    work is included.
+  - `StageType` adds `selfie_upload`, `selfie_quality`, `liveness`, `face_match`
+    and `biometric_result`; prior labels stay for historical rows and enum
+    safety. `selfie_upload` is telemetry only.
+  - Liveness and face match deliberately share `liveness_face_match`; quality
+    failures consume only `selfie_quality`; upload validation consumes only
+    `selfie_upload`.
+  - `SELFIE_QUALITY_KEYS` uses `position_min` for `face_position` and
+    `presence_min` for `face_presence`, mapping to
+    `SELFIE_FACE_NOT_CENTERED`/`SELFIE_FACE_NOT_PRESENT`.
+  - `duplicate_selfie_hash` compares other cases in the same bank only and
+    `selfie_equals_id_image` compares active `ID_FRONT`/`ID_PORTRAIT`
+    checksums; both are flag-only and never reject or auto-pass.
+  - Invalid-file `FileErrorCode` reasons are also copied into
+    `case.biometric_failure_codes`; client-triggered audits use
+    `AuditActorType.SYSTEM`.
+  - Loop-scoped locks in `tasks._biometric_run_lock` and
+    `biometric_upload._selfie_upload_lock` serialize duplicate in-process work;
+    the partial unique index `uq_documents_active_selfie_per_case` is the
+    cross-worker guarantee.
+  - The previous active selfie is marked `SUPERSEDED` and flushed before the
+    next active selfie is inserted, so an ordinary retry is never rejected by
+    that partial unique index.
+  - `PENDING_MANUAL_REVIEW → BIOMETRIC_VERIFICATION_IN_PROGRESS` is allowed only
+    through the biometric reviewer hook; it reuses the captured selfie and
+    consumes no retry counters.
+  - Provider telemetry (scores, similarity, indicator values) lives only in
+    `stage_results`; progress fields, audit metadata and logs carry stable
+    codes, stage names and counts only.
+  - `AuditAction.BIOMETRIC_NOT_ALLOWED` is reserved in the enum, but refused
+    start/upload requests return the stable error envelope without writing an
+    extra client-triggered audit row.
+  - Per-bank thresholds are seeded both by migration `e4b7c1a9d3f2` and by
+    `create_bank`; `validate_biometric_thresholds` requires exactly the known
+    keys and ordered bounds.
+  - `enqueue_automated_verification(case_id)` is a log-only handoff hook; it
+    leaves the case at `BIOMETRIC_VERIFICATION_PASSED`.
+  - Biometric rejection `Decision` rows are unsigned; signing and callback
+    delivery remain later-step work.
+  - Stage-result rows are sorted by registered stage order in tests because
+    `created_at`/UUID ordering is not deterministic.
+  - A bad `AppError` from threshold validation is re-raised loudly and is not
+    swallowed by the pipeline's generic fail-safe path.
+  - Docker volumes were preserved; no `docker compose down -v` or
+    `docker volume prune` was used, and only disposable host caches were
+    cleaned during earlier housekeeping.
+- Open TODOs: real AI providers, a platform admin API for biometric thresholds,
+  reviewer/manual-decision APIs, signed decisions and callbacks, bank callback
+  delivery, and the later scoring/government/blacklist/final-decision engine
+  remain out of scope for this mock-only step. A full PostgreSQL migration
+  cycle for `e4b7c1a9d3f2` was not performed here.

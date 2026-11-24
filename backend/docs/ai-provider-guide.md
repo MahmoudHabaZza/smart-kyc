@@ -115,6 +115,13 @@ Available scenarios:
 | `forgery_suspicious` | high tampering risk and `FAIL` |
 | `liveness_borderline` | `REVIEW` |
 | `liveness_suspicious` | `FAIL` |
+| `selfie_no_face` | selfie quality `FAIL` on `face_presence` |
+| `selfie_face_not_visible` | selfie quality `FAIL` on `face_visibility` |
+| `selfie_low_resolution` | selfie quality `FAIL` on `resolution` |
+| `selfie_poor_lighting` | selfie quality `FAIL` on `lighting` |
+| `selfie_blurry` | selfie quality `FAIL` on `blur` |
+| `selfie_face_not_centered` | selfie quality `FAIL` on `face_position` |
+| `selfie_quality_borderline` | selfie quality `REVIEW`, all indicators `0.72` |
 | `face_ambiguous` | `REVIEW` |
 | `face_low` | `FAIL` |
 | `no_face_found` | `FAIL`, both faces undetected / no portrait crop |

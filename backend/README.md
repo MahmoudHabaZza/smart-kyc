@@ -2,8 +2,7 @@
 
 AI-powered remote identity verification for banks (Egyptian national ID).
 This repository is developed **one step per commit**; the current state is
-**Step 6: swappable AI providers, deterministic mocks and the Celery pipeline
-framework**.
+**Step 8: mock-only biometric verification from one encrypted selfie**.
 
 ## What exists today
 
@@ -39,6 +38,11 @@ framework**.
 - Step 6 AI provider interfaces, typed bounded results, a single safe
   `invoke_ai` wrapper, lazy per-process registry, deterministic mock scenarios,
   a dev-only per-case scenario CLI, and a fail-safe `PipelineRunner` framework.
+- Step 7 ID verification: ordered id stages, encrypted OCR/portrait artifacts,
+  correction resume at `data_comparison`, per-bank thresholds and retry counters.
+- Step 8 mock-only biometrics: one encrypted selfie for liveness and face match,
+  ordered stages, independent retry counters, per-bank thresholds, a log-only
+  handoff and no automated final decision.
 - Docker Compose stack: `api`, `worker`, `ai_worker`, `beat`, `postgres`,
   `redis`.
 - pytest, ruff, mypy and pre-commit configuration.
@@ -60,11 +64,13 @@ backend/
       auth/               users, JWT login, RBAC, bootstrap CLI
       banks/               bank provisioning, API keys, bank-app auth
       sessions/            launch tokens, state machine, expiry
-      client/              session, consent, personal-info and ID-upload endpoints
+      client/              session, consent, personal-info, ID and biometric upload
       documents/           internal tenant/role-controlled document access
-      cases/ review/ ...   remaining domain modules
+      cases/               case state machine and retry counters
+      scoring/             ID/biometric thresholds (engine added in a later step)
+      review/ ...          remaining domain modules
     ai/                   provider interfaces, mocks, wrapper, registry, CLI
-    workers/              Celery app, tasks, pipeline runner and beat schedule
+    workers/              Celery app, tasks, pipeline runner, ID/biometric stages and hooks
     storage/              encrypted storage, envelope encryption and cleanup
   alembic/                migration environment and versions
   docs/                   status-mapping.md, flow-mapping.md, data-ownership.md
@@ -277,6 +283,105 @@ reviewer HTTP endpoint yet. `enqueue_id_verification(case_id)` still sets
 `run_id_verification` **after commit** on the `ai` queue with only `bank_id` and
 `case_id` as string arguments.
 
+## Biometric verification (Step 8)
+
+One encrypted selfie serves both passive liveness and ID-portrait face match.
+No government registry, blacklist, scoring engine or final decision runs in this
+step. `BIOMETRIC_VERIFICATION_PASSED` is the terminal status here; the automated
+next-step hook only logs and leaves the case status untouched.
+
+### Endpoints
+
+- `POST /client/biometric/start` — client JWT. Requires a session linked to a
+  pre-biometric case, ID verification passed (or a biometric resubmission), and
+  an active encrypted `ID_PORTRAIT`. Returns stable capture instruction codes,
+  attempts remaining and `idempotent`. The first call audits
+  `biometric_started`; repeats are idempotent.
+  - `BIOMETRIC_NOT_ALLOWED`: session not linked/no case, or a terminal/
+    post-biometric case state.
+  - `ID_VERIFICATION_REQUIRED`: pre-ID states, an ID resubmission group, or a
+    missing active `ID_PORTRAIT`.
+- `POST /client/selfie` — client JWT and one multipart field named `file`. The
+  newest selfie supersedes the previous encrypted version, clears stale
+  biometric failure codes and restarts the whole biometric pipeline from
+  `selfie_quality`. Responses contain only document id, case status, version,
+  checksum, two boolean replay flags and `next_step`; never keys, image bytes,
+  scores or PII.
+- `GET /client/session` — adds `biometric_current_stage`,
+  `biometric_failure_codes`, `biometric_attempts_remaining`
+  (`selfie_upload`, `selfie_quality`, `liveness_face_match`),
+  `total_selfie_uploads` and `required_action`. Permitted actions are
+  `CAPTURE_NEW_SELFIE`, `WAIT`, `CORRECT_PERSONAL_DATA`, `UPLOAD_NEW_ID_IMAGE`
+  and `NONE` (the last one also covers exhausted upload limits).
+
+Capture instruction codes are fixed: `CAPTURE_ONE_CLEAR_FACE_SELFIE`,
+`LOOK_STRAIGHT_AT_CAMERA`, `ENSURE_EVEN_LIGHTING`, `REMOVE_FACE_COVERINGS`.
+
+### Upload hardening and counters
+
+Selfie validation is Step 5-style but reads only `SELFIE_*` settings:
+`SELFIE_MAX_UPLOAD_BYTES` (8 MB), `SELFIE_MIN_WIDTH`/`SELFIE_MIN_HEIGHT` (300),
+`SELFIE_MAX_WIDTH`/`SELFIE_MAX_HEIGHT` (8000), `SELFIE_MAX_PIXELS`
+(40,000,000), `SELFIE_MAX_ASPECT_RATIO` (4.0), `SELFIE_ALLOWED_FORMATS`
+(JPEG/PNG/WEBP), `SELFIE_RETENTION_DAYS` (90),
+`SELFIE_UPLOAD_MAX_REQUESTS` (20), `SELFIE_UPLOAD_WINDOW_SECONDS` (300) and
+`MAX_TOTAL_SELFIE_UPLOADS` (6). Rate limits are Redis fixed windows keyed by
+both session and client IP and are checked before the service; rate-limited
+requests do not consume a retry counter.
+
+Every attempt reaching the service counts toward the per-case total, including
+an invalid image. Attempt 7 returns `409 TOTAL_UPLOAD_LIMIT_EXCEEDED`, is
+audited with biometric metadata and is committed before refusal. Invalid files
+return `INVALID_FILE` with `details.reason_code` from `FileErrorCode` and
+`details.attempts_remaining`, and consume only `selfie_upload`. Three invalid
+uploads reject the case and session with an unsigned `Decision` carrying
+`RETRY_LIMIT_EXCEEDED`. `duplicate_selfie_hash` compares other cases in the
+same bank only; `selfie_equals_id_image` compares the active `ID_FRONT`/
+`ID_PORTRAIT` checksum. Both are flag-only and stored in stage indicators.
+
+### Stages, thresholds and routing
+
+`BIOMETRIC_VERIFICATION_STAGES` runs in this fixed order and stops at the first
+non-`PASSED` stage:
+
+1. `selfie_quality` (`selfie_upload` is upload telemetry, not a provider gate)
+2. `liveness`
+3. `face_match`
+4. `biometric_result` (sets `BIOMETRIC_VERIFICATION_PASSED`)
+
+Retry counters are independent: `selfie_upload`, `selfie_quality` and the
+shared `liveness_face_match` (used by liveness and face match), each with
+`MAX_STAGE_ATTEMPTS=3`. `liveness` and `face_match` share the counter by
+product decision; quality failures consume only `selfie_quality`. A new selfie
+always restarts every stage, while a reviewer resubmission from
+`PENDING_MANUAL_REVIEW` reuses the captured selfie and consumes no counter.
+
+Per-bank `biometric_thresholds` JSON is seeded with safe defaults for existing
+banks and for `create_bank`: quality minima `0.70`
+(`face_visibility`, `resolution`, `lighting`, `blur`, `position`, `presence`
+and `selfie_quality_min_score`), `liveness_pass_min=0.80`,
+`liveness_suspicious_max=0.40`, `face_match_match_min=0.80` and
+`face_match_ambiguous_min=0.60`. `validate_biometric_thresholds` rejects
+unknown keys, non-numeric/out-of-range values,
+`suspicious_max >= pass_min` and `ambiguous_min >= match_min` with
+`BIOMETRIC_THRESHOLDS_INVALID` (HTTP 500). A bad configuration fails loudly;
+it never falls back to defaults or silently passes a case.
+
+Routing is fail-safe: definite low/suspicious results request a new selfie
+(`RESUBMISSION_REQUIRED` with resubmission group `biometric`), REVIEW/
+borderline/ambiguous results go to `PENDING_MANUAL_REVIEW`, exhausted retry
+stages reject with an unsigned `Decision`, and provider `ERROR`/timeout at any
+stage goes to `PENDING_MANUAL_REVIEW` with `AI_PROCESSING_FAILURE` — never to
+PASS. Audit events are `biometric_started`, `selfie_document_uploaded`, `selfie_document_rejected_invalid`,
+`selfie_document_superseded`, `biometric_total_upload_limit_exceeded`,
+`biometric_stage_started`, `selfie_quality_passed`, `selfie_quality_failed`,
+`liveness_passed`, `liveness_failed`, `face_match_passed`, `face_match_failed`,
+`biometric_result_passed`, `biometric_result_failed`,
+`biometric_verification_passed`, `biometric_verification_manual_review`,
+`biometric_verification_resubmission_required`, `biometric_automated_handoff`,
+`reviewer_resubmission_no_retry` and the reused `retry_limit_exceeded`.
+Metadata contains stable codes, stage names, counts and ids only.
+
 ## Audit log
 
 `audit_logs` stores: `id`, `sequence_number`, `actor_type`, `actor_id`,
@@ -301,16 +406,36 @@ reviewer HTTP endpoint yet. `enqueue_id_verification(case_id)` still sets
 - `python -m app.modules.audit.verify_chain` prints the same result and exits
   non-zero when tampering is detected.
 
-Implemented actions: `auth.login.success`, `auth.login.failure`,
+Implemented actions through Step 5: `auth.login.success`, `auth.login.failure`,
 `auth.lockout`, `user.created`, `user.updated`, `user.suspended`,
 `bank_session_created`, `launch_token_redeemed`, `launch_token_rejected`,
 `consent_accepted`, `consent_declined`, `personal_info_rejected_validation`,
 `personal_info_accepted`, `case_created`, `session_expired`,
 `national_id_attempt_limit_exceeded`, `api_key_created`, `api_key_revoked`,
 `api_key_used_failed`, `id_document_uploaded`, `id_document_rejected_invalid`,
-`id_document_superseded`, `document_accessed`, `document_orphan_deleted`,
-`retry_limit_exceeded`, `ai.stage.started`, `ai.stage.completed`,
-`ai.stage.failed` and `ai.pipeline.noop`.
+`id_document_superseded`, `document_accessed`, `document_orphan_deleted` and
+`retry_limit_exceeded`.
+
+Step 6/6.1: `ai.stage.started`, `ai.stage.completed`, `ai.stage.failed`,
+`ai.pipeline.noop`, `case.redispatch_queued` and
+`case.redispatch_limit_exceeded`.
+
+Step 7: `id_stage_started`, `image_quality_passed`, `image_quality_failed`,
+`ocr_passed`, `ocr_failed`, `data_comparison_passed`,
+`data_comparison_mismatch`, `data_correction_submitted`,
+`forgery_check_passed`, `forgery_check_suspicious`, `portrait_extracted`,
+`portrait_not_found`, `id_verification_passed`,
+`id_verification_manual_review`, `id_verification_resubmission_required` and
+`total_upload_limit_exceeded`.
+
+Step 8: `biometric_started`, `selfie_document_uploaded`, `selfie_document_rejected_invalid`,
+`selfie_document_superseded`, `biometric_total_upload_limit_exceeded`,
+`biometric_stage_started`, `selfie_quality_passed`, `selfie_quality_failed`,
+`liveness_passed`, `liveness_failed`, `face_match_passed`, `face_match_failed`,
+`biometric_result_passed`, `biometric_result_failed`,
+`biometric_verification_passed`, `biometric_verification_manual_review`,
+`biometric_verification_resubmission_required`, `biometric_automated_handoff`
+and `reviewer_resubmission_no_retry`.
 
 Actions planned for later steps (documented now so we do not invent ad-hoc
 strings): `decision.issued`, `manual_review.opened`, `manual_review.submitted`,
@@ -333,8 +458,18 @@ All errors share one shape so the frontend can localise messages:
 {"error": {"code": "VALIDATION_ERROR", "message": "...", "details": {}}}
 ```
 
-Codes are defined once in `app/core/errors.py` (`ErrorCode` and
-`FieldErrorCode` for per-field validation details).
+Codes are defined once in `app/core/errors.py` (`ErrorCode`,
+`FieldErrorCode` for per-field validation details and `FileErrorCode` for
+`INVALID_FILE.details.reason_code`).
+
+Step 8 adds `BIOMETRIC_NOT_ALLOWED`, `ID_VERIFICATION_REQUIRED`,
+`BIOMETRIC_THRESHOLDS_INVALID`, `SELFIE_FACE_NOT_PRESENT`,
+`SELFIE_FACE_NOT_VISIBLE`, `SELFIE_LOW_RESOLUTION`, `SELFIE_POOR_LIGHTING`,
+`SELFIE_BLURRY`, `SELFIE_FACE_NOT_CENTERED`, `SELFIE_QUALITY_INSUFFICIENT`,
+`LIVENESS_SUSPICIOUS`, `LIVENESS_BORDERLINE`, `FACE_NOT_DETECTED`,
+`FACE_MATCH_LOW` and `FACE_MATCH_AMBIGUOUS`. It reuses `INVALID_FILE`,
+`RATE_LIMITED`, `RETRY_LIMIT_EXCEEDED`, `TOTAL_UPLOAD_LIMIT_EXCEEDED` and
+`AI_PROCESSING_FAILURE` for upload and pipeline failures.
 
 ## Roadmap
 
@@ -344,10 +479,9 @@ Codes are defined once in `app/core/errors.py` (`ErrorCode` and
 4. Step 4 — bank API keys, sessions, consent, personal info, case creation and
    the national ID structure validator.
 5. Step 5 — encrypted storage, ID upload and file validation.
-6. **Step 6 (current)** — AI interfaces, deterministic mocks and the Celery
-   pipeline framework.
+6. AI interfaces, deterministic mocks and the Celery pipeline framework.
 7. ID verification stage with retry counters.
-8. Biometric stage (single selfie).
+8. **Step 8 (current)** — mock-only biometric stage (single selfie).
 9. Mock government and blacklist services.
 10. Scoring and decision engine.
 11. Signed decisions, bank callback and mock bank client.

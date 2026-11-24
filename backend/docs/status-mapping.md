@@ -40,8 +40,10 @@ status → frontend step mapping is in `docs/flow-mapping.md`.
 | "Ready for ID Verification" | `CaseStatus.READY_FOR_ID_VERIFICATION` | `ready_for_id_verification` | ID upload is possible |
 | "ID Verification In Progress" | `CaseStatus.ID_VERIFICATION_IN_PROGRESS` | `id_verification_in_progress` | Set atomically after a valid upload by the Step 6 hook; no further upload until a resubmission is requested |
 | "Resubmission Required" | `CaseStatus.RESUBMISSION_REQUIRED` | `resubmission_required` | Recoverable failure; retry allowed unless exhausted |
-| "ID Verification Passed" | `CaseStatus.ID_VERIFICATION_PASSED` | `id_verification_passed` | ID stage clean pass |
-| "Biometric Verification Passed" | `CaseStatus.BIOMETRIC_VERIFICATION_PASSED` | `biometric_verification_passed` | Selfie stage clean pass |
+| "ID Verification Passed" | `CaseStatus.ID_VERIFICATION_PASSED` | `id_verification_passed` | ID stage clean pass; biometric capture may start |
+| "Biometric Awaiting Selfie" | `CaseStatus.BIOMETRIC_AWAITING_SELFIE` | `biometric_awaiting_selfie` | Entered by `POST /client/biometric/start`; waiting for one selfie |
+| "Biometric Verification In Progress" | `CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS` | `biometric_verification_in_progress` | Set atomically by a valid selfie upload; watchdog can redispatch it |
+| "Biometric Verification Passed" | `CaseStatus.BIOMETRIC_VERIFICATION_PASSED` | `biometric_verification_passed` | Selfie stage clean pass; the automated handoff hook only logs, no later step runs here |
 | — (internal) | `CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS` | `automated_verification_in_progress` | Celery stage 5 running |
 | "Pending Manual Review" | `CaseStatus.PENDING_MANUAL_REVIEW` | `pending_manual_review` | Anything not a clean pass (except blacklist/retry-limit rejection) |
 | "Verified" | `CaseStatus.VERIFIED` | `verified` | Terminal: signed decision delivered to bank |
@@ -52,6 +54,32 @@ Step 6 allows `READY_FOR_ID_VERIFICATION`, `ID_VERIFICATION_IN_PROGRESS`,
 `AUTOMATED_VERIFICATION_IN_PROGRESS` to move to `PENDING_MANUAL_REVIEW`. This is
 the explicit fail-safe: an AI crash, exhausted infrastructure retry or bad
 provider payload never becomes an auto-approval and never deadlocks the case.
+
+### Biometric stages and retry counters (Step 8)
+
+`StageType` adds `selfie_upload`, `selfie_quality`, `liveness`, `face_match`
+and `biometric_result`. `BIOMETRIC_VERIFICATION_STAGES` runs the last four in
+that order and stops at the first non-`PASSED` outcome; `selfie_upload` is
+written by the upload endpoint as telemetry and is not an AI gate. Every new
+selfie restarts the pipeline from `selfie_quality`.
+
+| RetryStage value | Max attempts | Consumed by |
+| --- | --- | --- |
+| `selfie_upload` | 3 | Invalid selfie file uploads only |
+| `selfie_quality` | 3 | Definite selfie-quality failures |
+| `liveness_face_match` | 3 | Definite liveness and face-match failures (shared by product decision) |
+
+`CaseStatus.RESUBMISSION_REQUIRED` now carries a `resubmission_group` of `id`
+or `biometric`; biometric failures use `biometric`, so
+`GET /client/session` maps it to `required_action = CAPTURE_NEW_SELFIE` instead
+of an ID upload/correction action. `WAIT` covers in-progress/passed/manual/
+automated states, `NONE` covers exhausted upload limits and terminal states.
+A reviewer-only hook permits
+`PENDING_MANUAL_REVIEW → BIOMETRIC_VERIFICATION_IN_PROGRESS` without consuming
+any retry counter; normal client requests cannot use that edge. Exhausted
+retry stages move directly to `REJECTED` with an unsigned `Decision`;
+borderline/ambiguous/ERROR/timeout outcomes move to `PENDING_MANUAL_REVIEW`
+with `AI_PROCESSING_FAILURE` for provider errors.
 
 ## AI provider statuses (stage telemetry, not case statuses)
 

@@ -1,4 +1,4 @@
-# Flow mapping (Step 6: bank app → client → case → ID upload → AI queue)
+# Flow mapping (Step 8: bank app → client → ID upload → biometric selfie → AI queue)
 
 This document is the contract between the frontend, the bank's own app and the
 backend. Status names and DB values are also listed in `docs/status-mapping.md`.
@@ -21,11 +21,13 @@ stored only as SHA-256 hashes; the raw key is printed once by the CLI.
 | --- | --- | --- | --- |
 | `POST` | `/bank/sessions` | Bank API key | Create a session, or reissue a launch token for an open `client_reference` |
 | `POST` | `/client/session/redeem` | None (public, IP-limited) | Atomically consume a single-use launch token and issue a client JWT |
-| `GET` | `/client/session` | Client JWT | Poll session/case status, current step, retry counters, ID-document progress and stable error codes |
+| `GET` | `/client/session` | Client JWT | Poll session/case status, current step, retry counters, ID/biometric progress, upload totals, `required_action` and stable error codes |
 | `GET` | `/client/consent-notice?lang=ar` (or `en`) | None | Return the current versioned notice and its content hash |
 | `POST` | `/client/consent` | Client JWT | Record `accepted`/`declined` against a notice version |
 | `POST` | `/client/personal-info` | Client JWT | Validate, encrypt and persist PII; create the case in one transaction |
 | `POST` | `/client/id-document` | Client JWT | Upload one ID-front image as multipart field `file` |
+| `POST` | `/client/biometric/start` | Client JWT | Idempotently enter biometric capture after a passed ID check |
+| `POST` | `/client/selfie` | Client JWT | Upload one encrypted selfie as multipart field `file` |
 
 All errors use `{"error": {"code", "message", "details"}}`. Personal-information
 validation details contain `{"errors": [{"field": ..., "code": ...}]}` with the
@@ -153,6 +155,127 @@ committed upload. Internal `DocumentService.read_content` allows only
 same-bank reviewers and audits `document_accessed`; no reviewer HTTP endpoint
 exists yet.
 
+## Biometric verification (Step 8)
+
+One encrypted selfie is used for both liveness and ID-portrait face matching.
+Government checks, blacklist checks, the scoring engine and the final automated
+decision are **not** part of this step.
+
+### Eligibility and `POST /client/biometric/start`
+
+| Condition | Result |
+| --- | --- |
+| Session is not `linked_to_case`, or no case row exists | `409 BIOMETRIC_NOT_ALLOWED` |
+| Case is `rejected`, `pending_manual_review`, `verified`, `automated_verification_in_progress` or `biometric_verification_passed` | `409 BIOMETRIC_NOT_ALLOWED` |
+| Case is `created`, `ready_for_id_verification` or `id_verification_in_progress` | `409 ID_VERIFICATION_REQUIRED` |
+| Case is `resubmission_required` with resubmission group `id` | `409 ID_VERIFICATION_REQUIRED` |
+| Case has no active encrypted `ID_PORTRAIT` | `409 ID_VERIFICATION_REQUIRED` |
+| `id_verification_passed` | Move to `biometric_awaiting_selfie`, audit `biometric_started`, return `idempotent: false` |
+| `biometric_awaiting_selfie`, `biometric_verification_in_progress`, or biometric `resubmission_required` | Idempotent success, return `idempotent: true`, no new audit |
+
+The response contains only `case_id`, `case_status`, `capture_instructions`,
+`attempts_remaining` and `idempotent`. Capture codes are stable:
+`CAPTURE_ONE_CLEAR_FACE_SELFIE`, `LOOK_STRAIGHT_AT_CAMERA`,
+`ENSURE_EVEN_LIGHTING`, `REMOVE_FACE_COVERINGS`.
+
+### `POST /client/selfie`
+
+The single multipart field is `file`. Validation mirrors Step 5 but uses
+independent settings: `SELFIE_MAX_UPLOAD_BYTES` (8 MB), `SELFIE_MIN_WIDTH`/
+`SELFIE_MIN_HEIGHT` (300), `SELFIE_MAX_WIDTH`/`SELFIE_MAX_HEIGHT` (8000),
+`SELFIE_MAX_PIXELS` (40,000,000), `SELFIE_MAX_ASPECT_RATIO` (4.0),
+`SELFIE_ALLOWED_FORMATS` (JPEG/PNG/WEBP) and `SELFIE_RETENTION_DAYS` (90).
+Magic bytes decide the real format; EXIF/GPS data is stripped and a
+metadata-free JPEG is stored under an opaque key with envelope encryption.
+
+- Invalid files return `INVALID_FILE` with `reason_code` from `FileErrorCode`
+  and `attempts_remaining`; they consume only `selfie_upload`. Three failures
+  reject the case and session, store an unsigned `Decision` with
+  `RETRY_LIMIT_EXCEEDED` and audit it.
+- `MAX_TOTAL_SELFIE_UPLOADS=6` counts every attempt reaching the service,
+  invalid attempts included. The seventh attempt returns
+  `409 TOTAL_UPLOAD_LIMIT_EXCEEDED`, is audited as
+  `biometric_total_upload_limit_exceeded`, and is committed before refusal.
+  `required_action` becomes `NONE`.
+- Rate limits use Redis fixed windows keyed by session **and** client IP
+  (`SELFIE_UPLOAD_MAX_REQUESTS=20`, `SELFIE_UPLOAD_WINDOW_SECONDS=300`). A
+  rate-limited request returns `429 RATE_LIMITED` before any counter changes.
+- Every valid selfie supersedes the previous active `SELFIE` document, clears
+  stale `biometric_failure_codes`, and sets
+  `biometric_verification_in_progress` with `biometric_current_stage =
+  selfie_quality`. `enqueue_biometric_verification` queues
+  `run_biometric_verification` to the `ai` queue only after commit, with only
+  `bank_id` and `case_id` as string arguments. The partial unique index
+  `uq_documents_active_selfie_per_case` and a loop-scoped lock guarantee one
+  active selfie and one delivery per case.
+- `duplicate_selfie_hash` is flag-only and compares other non-deleted cases of
+  the **same bank**. `selfie_equals_id_image` compares the active `ID_FRONT`/
+  `ID_PORTRAIT` checksum. Neither flag rejects or auto-passes the case.
+
+### Ordered stages and routing
+
+`BIOMETRIC_VERIFICATION_STAGES` stops at the first non-`PASSED` gate:
+
+| Stage | Retry counter | Definite negative | Borderline/REVIEW |
+| --- | --- | --- | --- |
+| `selfie_quality` | `selfie_quality` | quality code → resubmit | `SELFIE_QUALITY_INSUFFICIENT` → manual review |
+| `liveness` | `liveness_face_match` | `LIVENESS_SUSPICIOUS` → resubmit | `LIVENESS_BORDERLINE` → manual review |
+| `face_match` | `liveness_face_match` | `FACE_NOT_DETECTED`/`FACE_MATCH_LOW` → resubmit | `FACE_MATCH_AMBIGUOUS` → manual review |
+| `biometric_result` | none on pass | — | sets `BIOMETRIC_VERIFICATION_PASSED` |
+
+Each counter allows `MAX_STAGE_ATTEMPTS=3`. Liveness and face match deliberately
+share `liveness_face_match`; a new selfie restarts all four stages. Exhausted
+retries reject directly with an unsigned `Decision` whose reasons include
+`RETRY_LIMIT_EXCEEDED`. Every other non-clean outcome is
+`PENDING_MANUAL_REVIEW`, including provider `ERROR`/timeout, which always adds
+`AI_PROCESSING_FAILURE`. A reviewer may resume a biometric review through
+`reviewer_resubmit_biometrics`; that hook reuses the captured selfie and
+consumes no retry counter. `enqueue_automated_verification(case_id)` only logs
+and leaves the case at `BIOMETRIC_VERIFICATION_PASSED`.
+
+### Per-bank thresholds
+
+`biometric_thresholds` is tenant-owned JSON, seeded for existing banks in
+migration `e4b7c1a9d3f2` and in `create_bank`. Defaults: quality minima
+`face_visibility`, `resolution`, `lighting`, `blur`, `position`, `presence`
+and `selfie_quality_min_score` are `0.70`; `liveness_pass_min=0.80`,
+`liveness_suspicious_max=0.40`, `face_match_match_min=0.80` and
+`face_match_ambiguous_min=0.60`. Validation requires exactly those keys,
+numeric values in `[0, 1]`, `suspicious_max < pass_min` and
+`ambiguous_min < match_min`. A bad row raises
+`500 BIOMETRIC_THRESHOLDS_INVALID`; there is no silent fallback to defaults.
+ID thresholds in `scoring_configs.id_thresholds` are untouched.
+
+### Progress payload and error codes
+
+`GET /client/session` adds `biometric_current_stage`,
+`biometric_failure_codes`, `biometric_attempts_remaining` with
+`selfie_upload`/`selfie_quality`/`liveness_face_match`, `total_selfie_uploads`
+and `required_action`. `required_action` is `CAPTURE_NEW_SELFIE` for
+`biometric_awaiting_selfie` or biometric `resubmission_required`, `WAIT` for
+in-progress/passed/manual/automated states, `NONE` for exhausted upload limits,
+and the existing ID actions otherwise. Progress, audit metadata and logs carry
+only stable codes, stage names and counts — no PII, storage keys or similarity
+scores. Provider telemetry in `stage_results` is the only place scores live.
+
+Step 8 error codes: `BIOMETRIC_NOT_ALLOWED`, `ID_VERIFICATION_REQUIRED`,
+`BIOMETRIC_THRESHOLDS_INVALID`, `SELFIE_FACE_NOT_PRESENT`,
+`SELFIE_FACE_NOT_VISIBLE`, `SELFIE_LOW_RESOLUTION`, `SELFIE_POOR_LIGHTING`,
+`SELFIE_BLURRY`, `SELFIE_FACE_NOT_CENTERED`, `SELFIE_QUALITY_INSUFFICIENT`,
+`LIVENESS_SUSPICIOUS`, `LIVENESS_BORDERLINE`, `FACE_NOT_DETECTED`,
+`FACE_MATCH_LOW`, `FACE_MATCH_AMBIGUOUS`, plus reused `INVALID_FILE`,
+`RATE_LIMITED`, `RETRY_LIMIT_EXCEEDED`, `TOTAL_UPLOAD_LIMIT_EXCEEDED` and
+`AI_PROCESSING_FAILURE`.
+
+Step 8 audit actions: `biometric_started`, `selfie_document_uploaded`, `selfie_document_rejected_invalid`,
+`selfie_document_superseded`, `biometric_total_upload_limit_exceeded`,
+`biometric_stage_started`, `selfie_quality_passed`, `selfie_quality_failed`,
+`liveness_passed`, `liveness_failed`, `face_match_passed`, `face_match_failed`,
+`biometric_result_passed`, `biometric_result_failed`,
+`biometric_verification_passed`, `biometric_verification_manual_review`,
+`biometric_verification_resubmission_required`, `biometric_automated_handoff`,
+`reviewer_resubmission_no_retry` and reused `retry_limit_exceeded`.
+
 ## AI pipeline dispatch (Step 6)
 
 The `ai` queue is consumed by a dedicated `ai_worker` service; the existing
@@ -167,9 +290,10 @@ may advance the case; an ambiguous result requests manual review; exhausted
 retries reject it; a stage crash writes `STAGE_CRASH` and moves the case to
 `PENDING_MANUAL_REVIEW`. Infrastructure failures only are retried with manual
 backoff (1s, 2s); after the final retry the case fails safe with
-`AI_PROCESSING_FAILURE`. `ID_VERIFICATION_STAGES` is intentionally empty in
-Step 6, so the dispatched task currently commits the unchanged status — no
-business decision is made.
+`AI_PROCESSING_FAILURE`. Step 6 shipped the framework with
+`ID_VERIFICATION_STAGES` empty; Steps 7 and 8 now register their ordered ID and
+biometric stages, so each task commits real stage decisions while keeping the
+same fail-safe and dispatch contract.
 
 Providers receive bytes only. Per-case mock scenarios are selected through a
 development-only table and CLI; see `docs/ai-provider-guide.md`. Happy mock OCR
@@ -185,11 +309,12 @@ results.
 | Client IP | `LAUNCH_REDEEM_MAX_FAILURES` / `LAUNCH_REDEEM_WINDOW_SECONDS` | `/client/session/redeem` |
 | Session id | `PERSONAL_INFO_MAX_ATTEMPTS` / `PERSONAL_INFO_ATTEMPT_WINDOW_SECONDS` | `/client/personal-info` |
 | Session id and client IP | `ID_UPLOAD_MAX_REQUESTS` / `ID_UPLOAD_WINDOW_SECONDS` | `/client/id-document` (both windows must allow) |
+| Session id and client IP | `SELFIE_UPLOAD_MAX_REQUESTS` / `SELFIE_UPLOAD_WINDOW_SECONDS` | `/client/selfie` (both windows must allow) |
 
 Exceeding a limit returns `RATE_LIMITED` (HTTP 429). Failed API-key uses are
 audited as `api_key_used_failed` without recording the key material.
 
-## Audit actions added in Steps 4–5
+## Audit actions added in Steps 4–8
 
 Step 4: `bank_session_created`, `launch_token_redeemed`,
 `launch_token_rejected`, `consent_accepted`, `consent_declined`,
@@ -202,7 +327,25 @@ Step 5: `id_document_uploaded`, `id_document_rejected_invalid`,
 `retry_limit_exceeded`.
 
 Step 6: `ai.stage.started`, `ai.stage.completed`, `ai.stage.failed`,
-`ai.pipeline.noop`.
+`ai.pipeline.noop`; Step 6.1 adds `case.redispatch_queued` and
+`case.redispatch_limit_exceeded`.
+
+Step 7: `id_stage_started`, `image_quality_passed`, `image_quality_failed`,
+`ocr_passed`, `ocr_failed`, `data_comparison_passed`,
+`data_comparison_mismatch`, `data_correction_submitted`,
+`forgery_check_passed`, `forgery_check_suspicious`, `portrait_extracted`,
+`portrait_not_found`, `id_verification_passed`,
+`id_verification_manual_review`, `id_verification_resubmission_required`,
+`total_upload_limit_exceeded`.
+
+Step 8: `biometric_started`, `selfie_document_uploaded`, `selfie_document_rejected_invalid`,
+`selfie_document_superseded`, `biometric_total_upload_limit_exceeded`,
+`biometric_stage_started`, `selfie_quality_passed`, `selfie_quality_failed`,
+`liveness_passed`, `liveness_failed`, `face_match_passed`, `face_match_failed`,
+`biometric_result_passed`, `biometric_result_failed`,
+`biometric_verification_passed`, `biometric_verification_manual_review`,
+`biometric_verification_resubmission_required`, `biometric_automated_handoff`,
+`reviewer_resubmission_no_retry` and reused `retry_limit_exceeded`.
 
 Metadata contains identifiers, version/key-version labels, status/reason codes,
 notice version/hash and language only — never PII, filenames or secrets. The
@@ -252,6 +395,18 @@ curl -s -X POST http://localhost:8000/client/id-document \
   -H "Authorization: Bearer <client-jwt>" \
   -F 'file=@/path/to/id-front.png;type=image/png'
 
-# 6. Client polls progress (current step, retries, document flag, error codes).
+# 6. Client polls progress (current step, retries, document flags, error codes).
+curl -s http://localhost:8000/client/session -H "Authorization: Bearer <client-jwt>"
+
+# 7. After ID verification passes, start biometric capture (idempotent).
+curl -s -X POST http://localhost:8000/client/biometric/start \
+  -H "Authorization: Bearer <client-jwt>"
+
+# 8. Upload one selfie; it drives liveness and face match.
+curl -s -X POST http://localhost:8000/client/selfie \
+  -H "Authorization: Bearer <client-jwt>" \
+  -F 'file=@/path/to/selfie.png;type=image/png'
+
+# 9. Poll biometric stage, failure codes, attempts and required_action.
 curl -s http://localhost:8000/client/session -H "Authorization: Bearer <client-jwt>"
 ```
