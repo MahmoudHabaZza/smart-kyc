@@ -581,6 +581,14 @@ Step 9: `automated_verification_started`, `completeness_passed`,
 `automated_verification_rejected`. Generic `ai.stage.*`,
 `ai.pipeline.noop` and watchdog events are still emitted.
 
+Step 10: `decision_started`, `decision_scored`, `decision_verified`,
+`decision_manual_review` and `decision_delivery_queued`. The Step 10 progress
+report used UPPERCASE enum member labels, but the values persisted in
+`audit_logs.action` and accepted by `GET /audit/logs?action=...` are the exact
+lowercase snake_case strings above (namespaced values such as
+`ai.stage.started` use lowercase dot-separated snake_case segments). A test
+fails if any `AuditAction` constant breaks that convention.
+
 Actions planned for later steps (documented now so we do not invent ad-hoc
 strings): `decision.issued`, `manual_review.opened`, `manual_review.submitted`,
 `callback.sent`, `callback.failed`.
