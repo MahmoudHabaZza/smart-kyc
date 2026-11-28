@@ -84,6 +84,7 @@ class KeyRing:
                 "x": key.public_b64url,
                 "alg": "EdDSA",
                 "use": "sig",
+                "status": "active" if key.kid == self.active_kid else "retired",
             }
             for key in sorted(self.keys.values(), key=lambda item: item.kid)
         ]

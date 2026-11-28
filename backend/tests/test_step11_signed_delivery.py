@@ -164,6 +164,10 @@ def test_key_rotation_keeps_retired_keys_verifiable(capsys: pytest.CaptureFixtur
         item["kty"] == "OKP" and item["crv"] == "Ed25519" and item["use"] == "sig"
         for item in jwks["keys"]
     )
+    assert {item["kid"]: item["status"] for item in jwks["keys"]} == {
+        _ACTIVE_KID: "active",
+        _RETIRED_KID: "retired",
+    }
 
     payload = dict(_VECTORS[0]["payload"])
     payload["kid"] = _RETIRED_KID
@@ -609,14 +613,27 @@ async def test_delivery_classification_and_http_contract(
     assert (stored.next_attempt_at is not None) is retries
     assert captured["url"] == target.send_url
     assert captured["content"] == decision.payload.encode("utf-8")
-    assert captured["headers"] == {
-        "Host": "bank-a.example",
-        "Content-Type": "application/json",
-        "X-EKYC-Decision-Id": str(decision_id),
-        "X-EKYC-Kid": decision.signing_kid,
-        "X-EKYC-Signature": encode_signature(decision.signature),
-        "X-EKYC-Nonce": decision.nonce,
+    headers = captured["headers"]
+    assert set(headers) == {
+        "Host",
+        "Content-Type",
+        "X-EKYC-Decision-Id",
+        "X-EKYC-Delivery-Id",
+        "X-EKYC-Timestamp",
+        "X-EKYC-Kid",
+        "X-EKYC-Signature",
+        "X-EKYC-Nonce",
     }
+    assert headers["Host"] == "bank-a.example"
+    assert headers["Content-Type"] == "application/json"
+    assert headers["X-EKYC-Decision-Id"] == str(decision_id)
+    assert headers["X-EKYC-Delivery-Id"] == str(delivery.id)
+    timestamp = headers["X-EKYC-Timestamp"]
+    assert timestamp.endswith("Z")
+    assert datetime.fromisoformat(timestamp.replace("Z", "+00:00")).tzinfo == UTC
+    assert headers["X-EKYC-Kid"] == decision.signing_kid
+    assert headers["X-EKYC-Signature"] == encode_signature(decision.signature)
+    assert headers["X-EKYC-Nonce"] == decision.nonce
     assert captured["extensions"] == {"sni_hostname": "bank-a.example"}
     assert stored.last_status_code == status_code
 
@@ -739,6 +756,7 @@ async def test_bank_pull_returns_a_verifiable_signed_decision(
     )
     assert response.status_code == 200, response.text
     body = response.json()
+    assert body["state"] == "FINAL"
     assert body["decision_id"] == str(decision_id)
     assert body["session_id"] == str(session_id)
     assert body["status"] == DecisionOutcome.VERIFIED.value
@@ -752,6 +770,40 @@ async def test_bank_pull_returns_a_verifiable_signed_decision(
     )
     assert other.status_code == 404
     assert other.json()["error"]["code"] == ErrorCode.DECISION_NOT_AVAILABLE.value
+
+
+@pytest.mark.parametrize(
+    ("decision_outcome", "state"),
+    [(None, "PENDING"), (DecisionOutcome.PENDING_MANUAL_REVIEW, "PENDING_REVIEW")],
+)
+async def test_bank_pull_states_have_no_payload_or_signature(
+    api_client: TestClient,
+    bank_api_keys: dict[str, str],
+    session_factory: async_sessionmaker[AsyncSession],
+    seeded: dict[str, Any],
+    decision_outcome: DecisionOutcome | None,
+    state: str,
+) -> None:
+    """Non-final polls expose only the state and session id."""
+    case = await _seed_case(
+        session_factory, seeded["bank_a"], status=CaseStatus.PENDING_MANUAL_REVIEW
+    )
+    if decision_outcome is not None:
+        async with session_factory() as session:
+            with tenant_scope(seeded["bank_a"]):
+                await decision_service.create_decision(
+                    session,
+                    bank_id=seeded["bank_a"],
+                    outcome=decision_outcome,
+                    case_id=case.id,
+                )
+                await session.commit()
+
+    response = api_client.get(
+        f"/bank/sessions/{case.session_id}/decision", headers=_bank_headers(bank_api_keys["a"])
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {"state": state, "session_id": str(case.session_id)}
 
 
 async def test_bank_pull_hides_expired_decisions(

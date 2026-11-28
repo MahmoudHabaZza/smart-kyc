@@ -27,7 +27,7 @@ from app.modules.audit.service import record
 from app.modules.decisions.models import Decision
 from app.modules.delivery.models import DecisionDelivery, DeliveryStatus
 from app.modules.delivery.ssrf import UnsafeCallbackError, resolve_callback_target
-from app.modules.signing.payload import parse_expires_at
+from app.modules.signing.payload import iso_utc, parse_expires_at
 from app.modules.signing.signer import encode_signature
 
 log = get_logger(__name__)
@@ -130,6 +130,10 @@ async def send_one_delivery(session: AsyncSession, delivery_id: uuid.UUID) -> bo
             "Host": target.host_header,
             "Content-Type": "application/json",
             "X-EKYC-Decision-Id": str(decision.id),
+            # Stable per decision: a replay of the same decision must not create
+            # a second bank-side record, even when the outbox retries.
+            "X-EKYC-Delivery-Id": str(delivery.id),
+            "X-EKYC-Timestamp": iso_utc(now),
             "X-EKYC-Kid": decision.signing_kid or "",
             "X-EKYC-Signature": encode_signature(decision.signature),
             "X-EKYC-Nonce": decision.nonce or "",

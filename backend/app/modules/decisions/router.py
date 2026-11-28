@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -18,23 +18,31 @@ from app.core.time import as_utc
 from app.db.session import get_db_session
 from app.modules.audit.service import record
 from app.modules.banks.deps import BankAppContext, get_bank_app_context
+from app.modules.cases.models import VerificationCase
 from app.modules.decisions.models import Decision
+from app.modules.sessions.models import VerificationSession
 from app.modules.signing.payload import parse_expires_at
 from app.modules.signing.signer import encode_signature
 
 router = APIRouter(tags=["bank-decisions"])
 
 
-class SignedDecisionResponse(BaseModel):
-    """The canonical payload plus the signature a bank verifies independently."""
+class DecisionPullResponse(BaseModel):
+    """Polling response; signed fields are present only in the FINAL state.
 
-    decision_id: uuid.UUID
+    PENDING and PENDING_REVIEW deliberately carry no payload, signature, kid,
+    reason codes or internal scores. The signed payload remains the only
+    authoritative decision; a bank must never act on this object alone.
+    """
+
+    state: Literal["PENDING", "PENDING_REVIEW", "FINAL"]
     session_id: uuid.UUID
-    status: DecisionOutcome
-    kid: str
-    algorithm: str
-    signature: str
-    payload: dict[str, Any]
+    decision_id: uuid.UUID | None = None
+    status: DecisionOutcome | None = None
+    kid: str | None = None
+    algorithm: str | None = None
+    signature: str | None = None
+    payload: dict[str, Any] | None = None
 
 
 def _not_available() -> AppError:
@@ -47,21 +55,44 @@ def _not_available() -> AppError:
 
 @router.get(
     "/bank/sessions/{session_id}/decision",
-    response_model=SignedDecisionResponse,
-    summary="Pull one signed decision for a bank session",
+    response_model=DecisionPullResponse,
+    response_model_exclude_none=True,
+    summary="Poll a bank session for a signed decision",
 )
 async def get_signed_decision(
     session_id: uuid.UUID,
     context: BankAppContext = Depends(get_bank_app_context),
     session: AsyncSession = Depends(get_db_session),
-) -> SignedDecisionResponse:
-    """Return an unexpired signed decision in the authenticated bank's scope."""
+) -> DecisionPullResponse:
+    """Return PENDING/PENDING_REVIEW, or a FINAL signed payload to verify."""
     del context  # Authentication and tenant scope are the guard; the bank comes from the key.
+    # A missing session in this tenant is indistinguishable from a foreign one.
+    if await session.get(VerificationSession, session_id) is None:
+        raise _not_available()
+
     decision = (
         await session.execute(select(Decision).where(Decision.session_id == session_id))
     ).scalar_one_or_none()
+    if decision is None:
+        # Unsigned decisions may not have had their session id back-filled by
+        # the signing path; fall back to the case that owns this session.
+        case_id = (
+            await session.execute(
+                select(VerificationCase.id).where(VerificationCase.session_id == session_id)
+            )
+        ).scalar_one_or_none()
+        if case_id is not None:
+            decision = (
+                await session.execute(select(Decision).where(Decision.case_id == case_id))
+            ).scalar_one_or_none()
     if decision is None or decision.signature is None or not decision.payload:
-        raise _not_available()
+        state: Literal["PENDING", "PENDING_REVIEW"] = (
+            "PENDING_REVIEW"
+            if decision is not None and decision.decision is DecisionOutcome.PENDING_MANUAL_REVIEW
+            else "PENDING"
+        )
+        return DecisionPullResponse(state=state, session_id=session_id)
+
     payload = json.loads(decision.payload)
     expiry = parse_expires_at(payload)
     if expiry is not None and datetime.now(UTC) > as_utc(expiry):
@@ -81,7 +112,8 @@ async def get_signed_decision(
         },
     )
     await session.commit()
-    return SignedDecisionResponse(
+    return DecisionPullResponse(
+        state="FINAL",
         decision_id=decision.id,
         session_id=cast("uuid.UUID", decision.session_id),
         status=decision.decision,
