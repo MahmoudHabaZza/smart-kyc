@@ -969,3 +969,96 @@ virtual environment.
     those NOT NULL columns. These fixes were required for real-worker smoke
     runs on this host.
 
+## Step 9.1 — Housekeeping before Step 10
+
+- Commits:
+  - `e1d2ac3` `fix(step-9.1): repair Docker builds with locked uv installs`
+    (housekeeping a)
+  - `c8a5219` `fix(step-9.1): remove automated check tipping-off signals`
+    (housekeeping b)
+  - `6ccd640` `style(step-9.1): format generic client stage expression`
+    (formatting follow-up; the earlier commits were already seen and were not
+    amended)
+  - `docs(step-9.1): record housekeeping evidence` (this commit, housekeeping c)
+- Housekeeping a — Docker diagnosis and repair:
+  - The stale images contained zero-byte `uvicorn/main.py` and
+    `vine/__init__.py`; `pip check` also reported platform mismatch metadata.
+    The Docker daemon filesystem had become read-only after the earlier C-drive
+    full incident, so builds could not clean or rewrite buildkit metadata.
+  - Safe disposable caches were cleared (`uv cache clean --force` removed
+    2.0GiB; `npm cache clean --force`; `docker builder prune -af`;
+    `docker image prune -af`) and Docker Desktop was restarted. **No**
+    `docker compose down -v` and **no** `docker volume prune` was used; the
+    PostgreSQL/Redis/document volumes were retained.
+  - Final `docker system df`:
+
+    ```text
+    TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE
+    Images          7         7         3.536GB   2.122GB (60%)
+    Containers      8         6         2.72MB    8.192kB (0%)
+    Local Volumes   5         3         147.7MB   64.73MB (43%)
+    Build Cache     27        0         2.386GB   2.386GB
+    ```
+
+  - `docker compose build --no-cache` then `docker compose up -d` succeeded.
+    Final `docker compose ps` showed all six services running: `api`,
+    `worker`, `ai_worker`, `beat` (all `Up`), plus `postgres` and `redis`
+    (`Up (healthy)`). Compose uses normal Linux prefork Celery workers.
+  - `docker compose exec api pytest -q` → **442 passed, 1 warning in 89.78s**.
+  - Four full smoke scenarios were run inside Compose with the real Linux
+    workers: `happy` → `automated_checks_passed`, `blacklist_id_match` →
+    `rejected`, `government_not_found` → `pending_manual_review`, and
+    `government_temporary_error` → `pending_manual_review` with three government
+    attempts.
+  - Installer: the Dockerfile uses **uv** 0.11.9. Pip is used only to bootstrap
+    uv inside the image; application and dev dependencies come from the
+    committed `backend/uv.lock` via `uv sync --frozen`. The Step 9 deletion of
+    `backend/uv.lock` was a hygiene mistake — the project genuinely uses uv —
+    so the lockfile is now committed and README setup/test commands were changed
+    from `pip`/`python -m` to `uv sync --frozen --extra dev` / `uv run ...`.
+    Host-on-Windows Celery prefork is documented as needing `--pool=solo`;
+    Docker is the supported way to run the full stack.
+- Housekeeping b — tipping-off audit and fix:
+  - `GET /client/session` now returns exactly one generic automated stage,
+    `automated_checks`, for every internal automated stage. Internal names stay
+    in `stage_results` and platform audit logs only.
+  - Field audit: `case_status` uses only generic values (`verification_in_progress`,
+    `pending_manual_review`, `rejected` family); `current_step` collapses all
+    automated states to `verification_in_progress`; `verification_outcome` is
+    one of `NONE`/`VERIFICATION_REJECTED`/`PENDING_REVIEW`;
+    `required_action` is only `WAIT`/`NONE` for automated states;
+    `last_error_codes`, `id_failure_codes` and `biometric_failure_codes` carry
+    only upload/biometric codes, never gate codes; all outcomes use the same
+    `SessionStatusResponse` shape and all fields are always present.
+  - `scripts/smoke_flow.py` checks every `/client/*` response (keys and string
+    values) case-insensitively for `blacklist`, `government`, `gov`,
+    `screening` and `watchlist`, with alphanumeric boundaries so the legitimate
+    field `governorate` is not a false positive. The pytest counterpart covers
+    all automated outcomes and asserts an identical response key set.
+- Housekeeping c — quoted test names:
+
+  > `tests/test_step9_pipeline.py::test_watchdog_includes_the_automated_progress_status`
+  >
+  > `tests/test_step9_pipeline.py::test_already_passed_stages_are_skipped_on_safe_redelivery`
+  >
+  > `tests/test_step9_external.py::test_government_mock_reads_only_platform_reference_data`
+  >
+  > `tests/test_step9_external.py::test_blacklist_mock_returns_only_list_and_match_descriptors`
+  >
+  > `tests/test_step9_pipeline.py::test_hard_blacklist_hits_reject_before_the_registry_is_queried`
+
+- Quality gates after housekeeping: `uv run pytest -q` → **442 passed, 1
+  warning**; `uv run mypy app` → **Success: no issues found in 116 source
+  files**; `uv run ruff check app tests alembic scripts` → **All checks
+  passed!**; `uv run ruff format --check app tests alembic scripts` → **159
+  files already formatted**.
+- Decisions not in the prompt:
+  - The forbidden-word check uses word boundaries rather than substring
+    matching so internal codes are caught without rejecting legitimate field
+    names such as `governorate`.
+  - `automated_current_stage` keeps its field name for API compatibility, but
+    its value is now the single generic `automated_checks` label.
+  - A formatting-only commit was added instead of amending the already-visible
+    tipping-off commit.
+- Open TODOs: Step 10 scoring/decision engine.
+
