@@ -234,4 +234,3 @@ class AuditAction(StrEnum):
     DECISION_VERIFIED = "decision_verified"
     DECISION_MANUAL_REVIEW = "decision_manual_review"
     DECISION_DELIVERY_QUEUED = "decision_delivery_queued"
-
