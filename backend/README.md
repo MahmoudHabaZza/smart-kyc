@@ -84,13 +84,14 @@ backend/
   alembic/                migration environment and versions
   docs/                   status-mapping.md, flow-mapping.md, data-ownership.md, ai-provider-guide.md
   tests/
-  Dockerfile, docker-compose.yml, pyproject.toml, .env.example
+  Dockerfile, docker-compose.yml, pyproject.toml, uv.lock, .env.example
 ```
 
 ## Prerequisites
 
 - Python 3.11+ (3.12 used in Docker)
-- Docker 24+ with the Compose v2 plugin (for the full stack)
+- [uv](https://docs.astral.sh/uv/) 0.11.9 (the project installer; `uv.lock` is committed)
+- Docker 24+ with the Compose v2 plugin (the supported way to run the full stack)
 
 ## Run with Docker (recommended)
 
@@ -103,11 +104,22 @@ cp .env.example .env        # set real secrets (at least outside development)
 docker compose up -d --build
 curl http://localhost:8000/health
 docker compose logs -f api worker ai_worker beat
-docker compose down         # add -v to erase dev data
+docker compose down         # never add -v: it erases dev data
 ```
 
 `docker compose` fails fast with a clear message if any required key is
-missing. Never commit `.env`.
+missing. Never commit `.env`. The images install with **uv** using the committed
+`uv.lock` (`uv sync --frozen`); pip is used only to install uv itself inside the
+build image. Docker Compose runs real Linux Celery prefork workers and is the
+supported way to run API, workers, beat, PostgreSQL and Redis.
+
+### Host-on-Windows note
+
+The Windows host is useful for editing and unit tests, but Celery's prefork pool
+does not start reliably there. If you must run a worker directly on Windows, add
+`--pool=solo`. This is a host-only workaround: the Docker services use the
+normal Linux prefork pool. Do not use the host workaround to judge the Compose
+stack.
 
 ### Dev disk hygiene
 
@@ -175,26 +187,27 @@ Start PostgreSQL and Redis yourself, then:
 
 ```bash
 cd backend
-python -m venv .venv
-# Windows: .venv\Scripts\activate    |    macOS/Linux: source .venv/bin/activate
-python -m pip install -e ".[dev]"
+uv sync --frozen --extra dev
 cp .env.example .env        # set DATABASE_URL/REDIS_URL to localhost values
-alembic upgrade head
-uvicorn app.main:app --reload
+uv run alembic upgrade head
+uv run uvicorn app.main:app --reload
 ```
 
 Set `BOOTSTRAP_ADMIN_PASSWORD` in your shell and run
-`python -m app.modules.auth.bootstrap_admin --email ... --full-name ...` to
-create the first admin.
+`uv run python -m app.modules.auth.bootstrap_admin --email ... --full-name ...`
+to create the first admin.
 
 ## Tests and static checks
 
 ```bash
-python -m pytest -q
-python -m ruff check app tests alembic
-python -m ruff format --check app tests alembic
-python -m mypy app
+uv run pytest -q
+uv run ruff check app tests alembic
+uv run ruff format --check app tests alembic
+uv run mypy app
 ```
+
+The same commands work inside Compose, for example
+`docker compose exec api uv run pytest -q`.
 
 ## Authentication and RBAC
 

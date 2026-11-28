@@ -2,6 +2,9 @@
 requires = ["hatchling>=1.24"]
 build-backend = "hatchling.build"
 
+[tool.uv]
+required-version = "==0.11.9"
+
 [project]
 name = "smart-ekyc-backend"
 version = "0.1.0"
