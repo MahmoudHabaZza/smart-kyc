@@ -1,7 +1,10 @@
-# Flow mapping (Step 8: bank app → client → ID upload → biometric selfie → AI queue)
+# Flow mapping (Step 9: bank app → client → ID upload → biometric selfie → automated checks → default queue)
 
 This document is the contract between the frontend, the bank's own app and the
 backend. Status names and DB values are also listed in `docs/status-mapping.md`.
+Step 9 adds backend-triggered completeness, mock blacklist and mock government
+checks; the final decision engine, signing, callbacks and manual-review APIs are
+not implemented.
 
 ## Actors and credentials
 
@@ -21,7 +24,7 @@ stored only as SHA-256 hashes; the raw key is printed once by the CLI.
 | --- | --- | --- | --- |
 | `POST` | `/bank/sessions` | Bank API key | Create a session, or reissue a launch token for an open `client_reference` |
 | `POST` | `/client/session/redeem` | None (public, IP-limited) | Atomically consume a single-use launch token and issue a client JWT |
-| `GET` | `/client/session` | Client JWT | Poll session/case status, current step, retry counters, ID/biometric progress, upload totals, `required_action` and stable error codes |
+| `GET` | `/client/session` | Client JWT | Poll session/case status, current step, retry counters, ID/biometric progress, `automated_current_stage`, generic `verification_outcome`, upload totals, `required_action` and stable error codes |
 | `GET` | `/client/consent-notice?lang=ar` (or `en`) | None | Return the current versioned notice and its content hash |
 | `POST` | `/client/consent` | Client JWT | Record `accepted`/`declined` against a notice version |
 | `POST` | `/client/personal-info` | Client JWT | Validate, encrypt and persist PII; create the case in one transaction |
@@ -158,8 +161,8 @@ exists yet.
 ## Biometric verification (Step 8)
 
 One encrypted selfie is used for both liveness and ID-portrait face matching.
-Government checks, blacklist checks, the scoring engine and the final automated
-decision are **not** part of this step.
+The Step 8 gates are unchanged; Step 9 now performs the government and blacklist
+checks. The scoring engine and final automated decision remain unimplemented.
 
 ### Eligibility and `POST /client/biometric/start`
 
@@ -230,8 +233,9 @@ retries reject directly with an unsigned `Decision` whose reasons include
 `PENDING_MANUAL_REVIEW`, including provider `ERROR`/timeout, which always adds
 `AI_PROCESSING_FAILURE`. A reviewer may resume a biometric review through
 `reviewer_resubmit_biometrics`; that hook reuses the captured selfie and
-consumes no retry counter. `enqueue_automated_verification(case_id)` only logs
-and leaves the case at `BIOMETRIC_VERIFICATION_PASSED`.
+consumes no retry counter. On a clean `biometric_result`, the same transaction
+moves the case to `AUTOMATED_VERIFICATION_IN_PROGRESS` and registers
+`enqueue_automated_verification` after commit; Step 9 then runs on `default`.
 
 ### Per-bank thresholds
 
@@ -276,10 +280,104 @@ Step 8 audit actions: `biometric_started`, `selfie_document_uploaded`, `selfie_d
 `biometric_verification_resubmission_required`, `biometric_automated_handoff`,
 `reviewer_resubmission_no_retry` and reused `retry_limit_exceeded`.
 
+## Automated verification (Step 9)
+
+No client endpoint starts this stage group. `run_automated_verification` is
+published by the Step 8 after-commit hook with only `bank_id` and `case_id` as
+strings, routed to the `default` queue (I/O-bound, unlike the `ai` queue).
+`AUTOMATED_VERIFICATION_IN_PROGRESS` is also in the watchdog's redispatch set.
+A clean run finishes at `AUTOMATED_CHECKS_PASSED` and calls the log-only
+`enqueue_decision`; there is no Step 10 decision engine, signing, callback or
+manual-review API.
+
+`AUTOMATED_VERIFICATION_STAGES` is fixed: `completeness_check` →
+`blacklist_screening` → `government_check` → `automated_checks_result`. These
+are `StageType` values; blacklist runs before the government lookup so a known
+bad actor is rejected without querying the fake registry (a deliberate
+deviation from Activity Diagram 4). Historical labels such as `data_match`,
+`forgery`, `ocr_extraction`, `data_comparison`, `forgery_detection`,
+`portrait_extraction`, `id_result`, `government` and `blacklist` remain for
+older stage rows and are never renamed.
+
+### Service wrapper and mock contract
+
+`invoke_external` is the single call path. Provider methods take no arguments:
+case fields and the DB session live in a wrapper-only `ContextVar`, and results
+must pass strict Pydantic validation (`GovernmentResult`, `BlacklistResult`,
+`AutomatedCheckResult`). Timeouts, exceptions and malformed payloads become
+typed `ERROR` results. `GOV_PROVIDER` and `BLACKLIST_PROVIDER` accept only
+`mock`; unknown values fail startup, and mocks/scenario writes require
+development or `ALLOW_MOCK_AI_IN_PROD=true`. Mock clients read only the
+platform-owned `mock_gov_records` and `mock_blacklist_entries` tables.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `EXTERNAL_CALL_TIMEOUT_SECONDS` | `5.0` | Per-call `asyncio.wait_for` bound |
+| `EXTERNAL_SERVICE_MAX_RETRIES` | `2` | Extra in-task attempts after the first call |
+| `EXTERNAL_RETRY_BACKOFF_SECONDS` | `1.0` | Base delay; retry `i` sleeps `1.0 * 2**i` seconds |
+
+Only transient service failures and timeouts are retried inside the task; a
+malformed payload (`EXTERNAL_INVALID_RESPONSE`) and permanent registry errors
+are not. These retries never consume `RetryStage` counters. `ERROR` and timeout
+outcomes always request manual review, never auto-approval.
+
+### Per-bank thresholds and routing
+
+`scoring_configs.external_thresholds` is tenant-scoped, seeded by `create_bank`
+and migration `f7c2a9d4b6e1`. It has exactly `gov_name_similarity_min=0.80` and
+`blacklist_name_only_action=reject` (or `manual_review`). Strict validation
+raises `500 EXTERNAL_THRESHOLDS_INVALID` before any stage write; no silent
+fallback exists.
+
+| Outcome | Case status / stable code |
+| --- | --- |
+| Missing personal field, OCR data, active ID portrait or passed ID/biometric stage | `pending_manual_review` / `INCOMPLETE_VERIFICATION`; system-integrity gap, not `resubmission_required` |
+| Blacklist `ID_EXACT` | `rejected` / `BLACKLIST_MATCH`; government check is skipped |
+| Blacklist `NAME_ONLY` | `rejected` / `BLACKLIST_MATCH` by default; `pending_manual_review` / `BLACKLIST_NAME_ONLY_REVIEW` with bank override |
+| Blacklist error/timeout | `pending_manual_review` / `BLACKLIST_UNAVAILABLE` |
+| Registry temporary error/timeout | `pending_manual_review` / `GOV_UNAVAILABLE` |
+| Registry permanent error or invalid payload | `pending_manual_review` / `GOV_VERIFICATION_FAILED` |
+| Registry `not_found` | `pending_manual_review` / `GOV_RECORD_NOT_FOUND` |
+| Name/DOB/gender mismatch | `pending_manual_review` / `GOV_IDENTITY_MISMATCH` |
+| All stages clean | `automated_checks_passed`; decision hook only logs |
+
+A future reviewer must not approve unless `blacklist_status == clear`; that is a
+forward constraint for Step 12, not a current endpoint.
+
+### Dev scenarios and client payload
+
+`external_scenario_overrides` is tenant-scoped and stores only IDs and labels.
+Government labels: `match`, `mismatch_name`, `mismatch_dob`, `mismatch_gender`,
+`not_found`, `temporary_error`, `permanent_error`, `invalid_response`, `timeout`.
+Blacklist labels: `clear`, `id_match`, `name_match`, `error`, `invalid_response`,
+`timeout`. The `all` service shortcut accepts either label set.
+
+```bash
+python -m app.external.cli set-scenario --case-id <uuid> --service government --scenario timeout
+python -m app.external.cli set-scenario --case-id <uuid> --service blacklist --scenario name_match
+python -m app.external.cli list-scenario --case-id <uuid>
+python -m app.external.cli clear-scenario --case-id <uuid> --service blacklist
+```
+
+`GET /client/session` adds `automated_current_stage` (a stage name) and
+`verification_outcome` (`NONE`, `VERIFICATION_REJECTED`, `PENDING_REVIEW`). It
+never exposes `BLACKLIST_*`/`GOV_*` codes or statuses, list/match types,
+similarity scores, names, addresses or national IDs. Stage results, audit
+metadata, decisions and logs carry only identifiers, stage names, stable codes,
+counts, field/list/match-type labels and the non-PII `name_similarity` ratio,
+never field values.
+
+Step 9 error codes are `INCOMPLETE_VERIFICATION`, `BLACKLIST_MATCH`,
+`BLACKLIST_NAME_ONLY_REVIEW`, `BLACKLIST_UNAVAILABLE`, `GOV_IDENTITY_MISMATCH`,
+`GOV_RECORD_NOT_FOUND`, `GOV_UNAVAILABLE`, `GOV_VERIFICATION_FAILED`,
+`EXTERNAL_THRESHOLDS_INVALID`, `EXTERNAL_ERROR`, `EXTERNAL_TIMEOUT`,
+`EXTERNAL_INVALID_RESPONSE` and `EXTERNAL_SCENARIO_INVALID`.
+
 ## AI pipeline dispatch (Step 6)
 
 The `ai` queue is consumed by a dedicated `ai_worker` service; the existing
-`worker` handles `default` maintenance tasks. The task payload contains no PII,
+`worker` handles `default` maintenance tasks and Step 9 automated checks. The
+task payload contains no PII,
 image bytes or storage paths. Tenancy comes from the persisted case row, and a
 missing case or wrong `bank_id` fails loudly. Duplicate deliveries are guarded
 by the expected case status and audited as `ai.pipeline.noop`.
@@ -291,12 +389,13 @@ retries reject it; a stage crash writes `STAGE_CRASH` and moves the case to
 `PENDING_MANUAL_REVIEW`. Infrastructure failures only are retried with manual
 backoff (1s, 2s); after the final retry the case fails safe with
 `AI_PROCESSING_FAILURE`. Step 6 shipped the framework with
-`ID_VERIFICATION_STAGES` empty; Steps 7 and 8 now register their ordered ID and
-biometric stages, so each task commits real stage decisions while keeping the
-same fail-safe and dispatch contract.
+`ID_VERIFICATION_STAGES` empty; Steps 7, 8 and 9 now register their ordered ID,
+biometric and automated stages, each committing real stage decisions under the
+same fail-safe. Step 9 reuses the runner with external results on `default`.
 
-Providers receive bytes only. Per-case mock scenarios are selected through a
-development-only table and CLI; see `docs/ai-provider-guide.md`. Happy mock OCR
+AI providers receive bytes only; Step 9 providers receive no arguments at all.
+Per-case mock scenarios are selected through development-only tables and CLIs;
+see `docs/ai-provider-guide.md`. Happy mock OCR
 echoes the entered case fields through an in-process mock-only context, never
 through a provider argument, and extracted values are never persisted in stage
 results.
@@ -314,7 +413,7 @@ results.
 Exceeding a limit returns `RATE_LIMITED` (HTTP 429). Failed API-key uses are
 audited as `api_key_used_failed` without recording the key material.
 
-## Audit actions added in Steps 4–8
+## Audit actions added in Steps 4–9
 
 Step 4: `bank_session_created`, `launch_token_redeemed`,
 `launch_token_rejected`, `consent_accepted`, `consent_declined`,
@@ -346,6 +445,16 @@ Step 8: `biometric_started`, `selfie_document_uploaded`, `selfie_document_reject
 `biometric_verification_passed`, `biometric_verification_manual_review`,
 `biometric_verification_resubmission_required`, `biometric_automated_handoff`,
 `reviewer_resubmission_no_retry` and reused `retry_limit_exceeded`.
+
+Step 9: `automated_verification_started`, `completeness_passed`,
+`completeness_incomplete`, `blacklist_screened_clear`, `blacklist_match`,
+`blacklist_unavailable`, `government_check_passed`,
+`government_identity_mismatch`, `government_record_not_found`,
+`government_unavailable`, `government_verification_failed`,
+`external_call_retried`, `automated_checks_passed`,
+`automated_verification_manual_review` and `automated_verification_rejected`.
+Generic `ai.stage.*`, `ai.pipeline.noop` and watchdog actions are reused; Step 9
+metadata contains no personal data.
 
 Metadata contains identifiers, version/key-version labels, status/reason codes,
 notice version/hash and language only — never PII, filenames or secrets. The
@@ -408,5 +517,9 @@ curl -s -X POST http://localhost:8000/client/selfie \
   -F 'file=@/path/to/selfie.png;type=image/png'
 
 # 9. Poll biometric stage, failure codes, attempts and required_action.
+curl -s http://localhost:8000/client/session -H "Authorization: Bearer <client-jwt>"
+
+# 10. After the backend-triggered automated checks, poll only the stage name
+#     and generic outcome; no client endpoint starts Step 9.
 curl -s http://localhost:8000/client/session -H "Authorization: Bearer <client-jwt>"
 ```

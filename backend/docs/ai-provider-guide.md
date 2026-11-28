@@ -194,3 +194,102 @@ celery -A app.workers.celery:celery_app worker --loglevel=INFO \
 The existing `worker` service consumes `default` (maintenance/beat tasks). The
 Celery route sends `run_id_verification` to `ai`; `acks_late` and
 `reject_on_worker_lost` prevent a crashed AI job from being silently dropped.
+
+## External verification services (Step 9)
+
+Step 9 adds a second, separate provider boundary for I/O-backed checks. It is not an AI provider: `GOV_PROVIDER=mock` and `BLACKLIST_PROVIDER=mock` are the only supported values, and no real registry, sanctions list, network SDK or bank callback is contacted. These checks are backend-triggered only. There is no Step 10 decision engine, decision signing, bank callback or manual-review API in this repository.
+
+### Settings and startup
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `GOV_PROVIDER` | `mock` | Government registry provider name |
+| `BLACKLIST_PROVIDER` | `mock` | Blacklist screening provider name |
+| `EXTERNAL_CALL_TIMEOUT_SECONDS` | `5.0` | Per-call `asyncio.wait_for` bound |
+| `EXTERNAL_SERVICE_MAX_RETRIES` | `2` | Extra in-task attempts after the first call |
+| `EXTERNAL_RETRY_BACKOFF_SECONDS` | `1.0` | Base delay; retry `i` sleeps `1.0 * 2**i` seconds |
+
+`Settings` validates both provider names against the single supported value `mock` at import time, so an unknown name fails startup with the supported list. `warm_up_external_providers()` exists in `app/external/registry.py` but is not currently called from the FastAPI lifespan or the Celery `worker_ready` signal; the process-wide `get_external_registry()` loads each provider lazily on the first `method(...)` call. The registry also rechecks the provider name, which guards tests that mutate the cached `Settings` object. Mock providers and scenario writes are refused outside `ENVIRONMENT=development` unless `ALLOW_MOCK_AI_IN_PROD=true` is set explicitly for a demo.
+
+### Safe invocation and result models
+
+`app/external/invoker.py::invoke_external` is the single call path. Provider methods take **no arguments**: the wrapper rejects any signature with a required parameter. The selected scenario, wrapper-only case fields (`national_id`, `full_name`, `date_of_birth`, `gender`) and the per-task DB session live in an `ExternalMockContext` `ContextVar` that is set around the call and reset in `finally`; none is a provider argument or a persisted provider payload.
+
+Every result is revalidated with strict, frozen Pydantic models (`extra="forbid"`): `GovernmentResult`, `BlacklistResult` and `AutomatedCheckResult`. `FOUND` government results require `registered_full_name`, `date_of_birth` and `gender`; `NOT_FOUND` must not carry them; `ERROR` requires an `error_kind`. Blacklist `MATCH` requires at least one `BlacklistMatch` descriptor, non-`MATCH` forbids descriptors, and `ERROR` requires an `error_kind`; a descriptor contains only `list_type` and `match_type`. Contradictory or unexpected payloads become typed `EXTERNAL_INVALID_RESPONSE` ERROR results, other exceptions become `EXTERNAL_ERROR`, and timeouts become `EXTERNAL_TIMEOUT`. Logs carry only service, provider, error code/kind, exception type and case ID.
+
+### In-task retries
+
+Only temporary service errors and timeouts are retried inside the Celery task; `EXTERNAL_INVALID_RESPONSE` and permanent registry errors are not. The first attempt plus at most `EXTERNAL_SERVICE_MAX_RETRIES` extra attempts are bounded by `EXTERNAL_CALL_TIMEOUT_SECONDS` each, with `EXTERNAL_RETRY_BACKOFF_SECONDS * 2**retry_index` delays. Each retry emits the `external_call_retried` audit action with stage, service, attempt numbers and error code. These availability retries never consume `RetryStage` counters; client retries remain separate.
+
+### Per-bank gates and routing
+
+`scoring_configs.external_thresholds` is tenant-scoped, seeded by `create_bank` and migration `f7c2a9d4b6e1`. It has exactly two keys: `gov_name_similarity_min=0.80` and `blacklist_name_only_action=reject` (or `manual_review`). Unknown keys, non-numeric/out-of-range similarity or any other action raise `EXTERNAL_THRESHOLDS_INVALID` (HTTP 500) before stage writes; there is no silent fallback.
+
+`AUTOMATED_VERIFICATION_STAGES` runs in this fixed order and stops at the first non-`PASSED` outcome:
+
+1. `completeness_check`
+2. `blacklist_screening`
+3. `government_check`
+4. `automated_checks_result`
+
+Blacklist screening deliberately precedes the government lookup so a known bad actor is rejected without querying the fake registry (a deviation from Activity Diagram 4). These are `StageType` values; historical labels such as `data_match`, `forgery`, `ocr_extraction`, `data_comparison`, `forgery_detection`, `portrait_extraction`, `id_result`, `government` and `blacklist` remain for older stage rows and are never renamed.
+
+| Outcome | Case result and internal reason code |
+| --- | --- |
+| Missing personal field, OCR data, active ID portrait or passed ID/biometric stage | `pending_manual_review` / `INCOMPLETE_VERIFICATION`; a system-integrity gap, not `resubmission_required` |
+| Blacklist `ID_EXACT` | `rejected` / `BLACKLIST_MATCH`; government check is skipped |
+| Blacklist `NAME_ONLY` | `rejected` / `BLACKLIST_MATCH` by default; `pending_manual_review` / `BLACKLIST_NAME_ONLY_REVIEW` with the bank override |
+| Blacklist error/timeout | `pending_manual_review` / `BLACKLIST_UNAVAILABLE` |
+| Registry temporary error/timeout | `pending_manual_review` / `GOV_UNAVAILABLE` |
+| Registry permanent error or invalid payload | `pending_manual_review` / `GOV_VERIFICATION_FAILED` |
+| Registry `NOT_FOUND` | `pending_manual_review` / `GOV_RECORD_NOT_FOUND` |
+| Name/DOB/gender mismatch | `pending_manual_review` / `GOV_IDENTITY_MISMATCH` |
+| All four stages clean | `automated_checks_passed`; `enqueue_decision` only logs |
+
+Name similarity is a non-PII `name_similarity` telemetry ratio computed from normalized names; only field names (`full_name`, `date_of_birth`, `gender`) are stored on a mismatch, never field values. Terminal automated outcomes carry unsigned `Decision` rows with `DecisionSource.AUTOMATED`. A future reviewer must not approve unless `blacklist_status == clear`; that is a forward constraint for Step 12, not a current endpoint.
+
+### Deterministic mocks and dev scenarios
+
+Mock clients read only the platform-managed `mock_gov_records` and `mock_blacklist_entries` tables under `platform_scope()`. No address or blacklist `notes` value is copied into results, stage telemetry, audit metadata, decisions or client responses. Per-case overrides live in the tenant-scoped `external_scenario_overrides` table (IDs and labels only). An exact service override wins over the `all` shortcut; with no override the defaults are government `match` and blacklist `clear`. Scenario writes/clears reuse the AI demo gate: development only unless `ALLOW_MOCK_AI_IN_PROD=true`.
+
+| Government scenario | Effect |
+| --- | --- |
+| `match` | Found record matching the entered identity (default) |
+| `mismatch_name` | Found record with a different registered name |
+| `mismatch_dob` | Found record with a different date of birth |
+| `mismatch_gender` | Found record with the opposite gender |
+| `not_found` | Fake registry has no record |
+| `temporary_error` | Retryable service error |
+| `permanent_error` | Non-retryable service error |
+| `invalid_response` | Contradictory payload; `EXTERNAL_INVALID_RESPONSE`, not retried |
+| `timeout` | Retryable invocation timeout |
+
+| Blacklist scenario | Effect |
+| --- | --- |
+| `clear` | No match (default) |
+| `id_match` | `ID_EXACT` match; rejects |
+| `name_match` | `NAME_ONLY` match; follows the bank action |
+| `error` | Retryable service error |
+| `invalid_response` | Malformed match descriptor; `EXTERNAL_INVALID_RESPONSE`, not retried |
+| `timeout` | Retryable invocation timeout |
+
+```bash
+python -m app.external.cli set-scenario --case-id <uuid> --service government --scenario match
+python -m app.external.cli set-scenario --case-id <uuid> --service blacklist --scenario id_match
+python -m app.external.cli list-scenario --case-id <uuid>
+python -m app.external.cli clear-scenario --case-id <uuid> --service blacklist
+```
+
+`--service` accepts `government`, `blacklist` and `all`; `all` accepts labels from either list. Unknown service or scenario labels return `EXTERNAL_SCENARIO_INVALID` (HTTP 422).
+
+### Queues, watchdog and client payload
+
+A clean biometric result moves the case to `automated_verification_in_progress`; the after-commit hook publishes `run_automated_verification` to the `default` queue with only `bank_id` and `case_id` as strings. Celery routes `app.workers.tasks.run_automated_verification` to `default`, and the lost-dispatch watchdog also redispatches `AUTOMATED_VERIFICATION_IN_PROGRESS` cases. The final `enqueue_decision` hook remains log-only.
+
+`GET /client/session` exposes only `automated_current_stage` (a `StageType` value) and a generic `verification_outcome` (`NONE`, `VERIFICATION_REJECTED`, `PENDING_REVIEW`). It never returns `BLACKLIST_*` or `GOV_*` codes, internal `BlacklistStatus`/`GovernmentStatus` values, case statuses, list/match types, similarity scores, names, addresses or national IDs. Stage results, audit metadata, decisions and logs likewise carry identifiers, stage names, stable codes, counts, field/list/match-type labels and the non-PII `name_similarity` ratio only.
+
+### Audit actions and error codes
+
+Step 9 audit actions: `automated_verification_started`, `completeness_passed`, `completeness_incomplete`, `blacklist_screened_clear`, `blacklist_match`, `blacklist_unavailable`, `government_check_passed`, `government_identity_mismatch`, `government_record_not_found`, `government_unavailable`, `government_verification_failed`, `external_call_retried`, `automated_checks_passed`, `automated_verification_manual_review` and `automated_verification_rejected`. Generic `ai.stage.*`, `ai.pipeline.noop` and watchdog actions are reused; metadata contains no personal data.
+
+Step 9 stable codes are `INCOMPLETE_VERIFICATION`, `BLACKLIST_MATCH`, `BLACKLIST_NAME_ONLY_REVIEW`, `BLACKLIST_UNAVAILABLE`, `GOV_IDENTITY_MISMATCH`, `GOV_RECORD_NOT_FOUND`, `GOV_UNAVAILABLE`, `GOV_VERIFICATION_FAILED`, `EXTERNAL_THRESHOLDS_INVALID`, `EXTERNAL_ERROR`, `EXTERNAL_TIMEOUT`, `EXTERNAL_INVALID_RESPONSE` and `EXTERNAL_SCENARIO_INVALID`. Wrapper failures use `EXTERNAL_ERROR`, `EXTERNAL_TIMEOUT` or `EXTERNAL_INVALID_RESPONSE`; bad CLI labels use `EXTERNAL_SCENARIO_INVALID`; bad bank configuration uses `EXTERNAL_THRESHOLDS_INVALID`. These codes are internal and never become client messages.

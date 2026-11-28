@@ -29,8 +29,11 @@ Enums are `StrEnum`; SQLAlchemy persists their `.value` via
 | — (internal) | `SessionStatus.EXPIRED` | `expired` | Terminal: time limit reached |
 
 `GET /client/session` also exposes a `current_step` derived from the session
-status, with a case-status override for ID verification in progress. The exact
-status → frontend step mapping is in `docs/flow-mapping.md`.
+status, with a case-status override for ID verification in progress. For
+automated verification, the same response exposes only
+`automated_current_stage` and a generic `verification_outcome` (`NONE`,
+`VERIFICATION_REJECTED`, `PENDING_REVIEW`). The exact status → frontend step
+mapping is in `docs/flow-mapping.md`.
 
 ## Case statuses
 
@@ -43,8 +46,9 @@ status → frontend step mapping is in `docs/flow-mapping.md`.
 | "ID Verification Passed" | `CaseStatus.ID_VERIFICATION_PASSED` | `id_verification_passed` | ID stage clean pass; biometric capture may start |
 | "Biometric Awaiting Selfie" | `CaseStatus.BIOMETRIC_AWAITING_SELFIE` | `biometric_awaiting_selfie` | Entered by `POST /client/biometric/start`; waiting for one selfie |
 | "Biometric Verification In Progress" | `CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS` | `biometric_verification_in_progress` | Set atomically by a valid selfie upload; watchdog can redispatch it |
-| "Biometric Verification Passed" | `CaseStatus.BIOMETRIC_VERIFICATION_PASSED` | `biometric_verification_passed` | Selfie stage clean pass; the automated handoff hook only logs, no later step runs here |
-| — (internal) | `CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS` | `automated_verification_in_progress` | Celery stage 5 running |
+| "Biometric Verification Passed" | `CaseStatus.BIOMETRIC_VERIFICATION_PASSED` | `biometric_verification_passed` | Selfie stage clean pass; Step 9 handoff moves on in the same transaction and dispatches after commit |
+| — (internal) | `CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS` | `automated_verification_in_progress` | Step 9 checks running on the `default` queue; covered by the lost-dispatch watchdog |
+| "Automated Checks Passed" | `CaseStatus.AUTOMATED_CHECKS_PASSED` | `automated_checks_passed` | All four Step 9 stages passed; finalisation belongs to the unimplemented Step 10 |
 | "Pending Manual Review" | `CaseStatus.PENDING_MANUAL_REVIEW` | `pending_manual_review` | Anything not a clean pass (except blacklist/retry-limit rejection) |
 | "Verified" | `CaseStatus.VERIFIED` | `verified` | Terminal: signed decision delivered to bank |
 | "Rejected" | `CaseStatus.REJECTED` | `rejected` | Terminal: blacklist match or retry limit exceeded |
@@ -54,6 +58,13 @@ Step 6 allows `READY_FOR_ID_VERIFICATION`, `ID_VERIFICATION_IN_PROGRESS`,
 `AUTOMATED_VERIFICATION_IN_PROGRESS` to move to `PENDING_MANUAL_REVIEW`. This is
 the explicit fail-safe: an AI crash, exhausted infrastructure retry or bad
 provider payload never becomes an auto-approval and never deadlocks the case.
+
+Step 9 adds `AUTOMATED_VERIFICATION_IN_PROGRESS -> AUTOMATED_CHECKS_PASSED`,
+`PENDING_MANUAL_REVIEW` and `REJECTED`. `AUTOMATED_CHECKS_PASSED` may currently
+move only to `VERIFIED`, `PENDING_MANUAL_REVIEW` or `REJECTED`, but the
+`VERIFIED` edge is reserved for the Step 10 decision engine. Step 9 stores
+unsigned decisions and calls a log-only `enqueue_decision`; no signing,
+callback or manual-review API exists yet.
 
 ### Biometric stages and retry counters (Step 8)
 
@@ -80,6 +91,45 @@ any retry counter; normal client requests cannot use that edge. Exhausted
 retry stages move directly to `REJECTED` with an unsigned `Decision`;
 borderline/ambiguous/ERROR/timeout outcomes move to `PENDING_MANUAL_REVIEW`
 with `AI_PROCESSING_FAILURE` for provider errors.
+
+### Automated stages (Step 9)
+
+`StageType` adds `completeness_check`, `blacklist_screening`,
+`government_check` and `automated_checks_result`.
+`AUTOMATED_VERIFICATION_STAGES` runs them in exactly that order and stops at the
+first non-`PASSED` outcome. Blacklist screening deliberately precedes the
+government lookup so a known bad actor is rejected without querying the fake
+registry. These are stage names, not client outcomes; older labels including
+`data_match`, `forgery`, `ocr_extraction`, `data_comparison`,
+`forgery_detection`, `portrait_extraction`, `id_result`, `government` and
+`blacklist` remain for historical rows and must not be renamed.
+
+The client receives only the current `StageType` value in
+`automated_current_stage` plus generic `verification_outcome` values. Internal
+`BlacklistStatus` (`not_run`, `clear`, `match`, `unavailable`),
+`GovernmentStatus` (`not_run`, `match`, `mismatch`, `not_found`, `unavailable`,
+`failed`), reason codes and field values are never returned to the client.
+
+### Step 9 decision reason codes (reference only)
+
+These are `ErrorCode` values stored in unsigned `Decisions`, stage results and
+audit metadata; they are not case statuses and never become client messages.
+
+| Code | Internal meaning |
+| --- | --- |
+| `INCOMPLETE_VERIFICATION` | Missing evidence or prior passed stage; routes to manual review, not resubmission |
+| `BLACKLIST_MATCH` | Exact ID hit, or default action for a name-only hit; rejects |
+| `BLACKLIST_NAME_ONLY_REVIEW` | Name-only hit under a bank `manual_review` override |
+| `BLACKLIST_UNAVAILABLE` | Blacklist error/timeout; routes to manual review |
+| `GOV_IDENTITY_MISMATCH` | Name/DOB/gender comparison failed |
+| `GOV_RECORD_NOT_FOUND` | Fake registry returned `not_found` |
+| `GOV_UNAVAILABLE` | Temporary registry error/timeout |
+| `GOV_VERIFICATION_FAILED` | Permanent registry error or invalid payload |
+| `EXTERNAL_THRESHOLDS_INVALID` | Missing/unknown/invalid bank thresholds; fails before stage writes |
+| `EXTERNAL_ERROR` | Wrapper-level service error |
+| `EXTERNAL_TIMEOUT` | Wrapper-level timeout |
+| `EXTERNAL_INVALID_RESPONSE` | Strict result-model validation failure; non-retryable |
+| `EXTERNAL_SCENARIO_INVALID` | Unknown dev CLI scenario/service label |
 
 ## AI provider statuses (stage telemetry, not case statuses)
 

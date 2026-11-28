@@ -16,6 +16,7 @@ closed with `MissingTenantContextError`; it never returns all banks' rows.
 - `documents`
 - `decisions`
 - `scoring_configs`
+- `external_scenario_overrides` (Step 9 per-case dev scenario labels)
 
 Background tasks pass `bank_id` **and** `case_id` explicitly. The case is
 loaded under platform scope only to verify ownership
@@ -49,17 +50,29 @@ and opt out of the automatic `bank_id` filter (`PlatformManaged` marker).
 - `users`
 - `audit_logs` (`bank_id` is an optional nullable attribute, not a filter)
 - `audit_chain_head` (singleton hash-chain head used to serialise appends)
+- `mock_gov_records` (Step 9 FAKE government registry rows)
+- `mock_blacklist_entries` (Step 9 FAKE blacklist rows)
 
-### Future mock services (Step 9)
+### Implemented mock services (Step 9)
 
-The mock **government ID registry** and **blacklist** datasets are
-**platform-managed reference data**. They will be marked `PlatformManaged`,
-never `TenantScoped`: all banks query the same mock records, and no automatic
-`bank_id` predicate will be applied to them. Any per-bank configuration for
-these lookups belongs in `scoring_configs` (already tenant-scoped), not in the
-mock datasets themselves. This is an enforced test contract, not just a naming
-convention: future models must pass `assert_platform_managed_model` from
-`tests/conftest.py` and must never be added to `EXPECTED_TENANT_TABLES` in
-`tests/test_models.py`. The scan test
-`tests/test_models.py::test_mock_prefixed_tables_must_be_platform_managed`
-fails if any table whose name starts with `mock_` is mapped as `TenantScoped`.
+Step 9 adds three external-verification tables. `mock_gov_records` and
+`mock_blacklist_entries` are **platform-managed reference data**: they are
+marked `PlatformManaged`, never `TenantScoped`, so every bank queries the same
+shared FAKE rows and no automatic `bank_id` predicate is applied. The mock
+clients read them under `platform_scope()` from a wrapper-only DB handle that
+is never a provider argument, never logged and never persisted. `registered_address`
+and blacklist `notes` are never copied into service results, stage telemetry or
+client responses.
+
+The third table, `external_scenario_overrides`, is **tenant-scoped** like the
+case it controls: it stores only `bank_id`, `case_id`, a service/component label
+and a dev scenario label (plus timestamps). Per-bank gates live in
+`scoring_configs.external_thresholds`, already tenant-scoped. Scenario writes and
+clears are refused outside development unless `ALLOW_MOCK_AI_IN_PROD=true`.
+
+The ownership split is an enforced test contract, not just a naming convention:
+mock models must pass `assert_platform_managed_model` from
+`tests/conftest.py`, `external_scenario_overrides` stays in
+`EXPECTED_TENANT_TABLES` in `tests/test_models.py`, and
+`tests/test_models.py::test_mock_prefixed_tables_must_be_platform_managed` fails
+if any table whose name starts with `mock_` is mapped as `TenantScoped`.
