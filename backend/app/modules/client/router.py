@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.deps import get_redis
+from app.core.disclosure import AUTOMATED_CLIENT_STAGE
 from app.core.enums import AuditAction, AuditActorType, DocumentKind, DocumentStatus, RetryStage
 from app.core.errors import AppError, ErrorCode
 from app.core.rate_limit import FixedWindowLimiter
@@ -115,8 +116,8 @@ class SessionStatusResponse(BaseModel):
     biometric_current_stage: str | None = None
     biometric_failure_codes: list[str] = Field(default_factory=list)
     biometric_attempts_remaining: dict[str, int] = Field(default_factory=dict)
-    # Step 9 exposes only the current stage name. Screening statuses, reason
-    # codes, list/match types and personal data must never appear here.
+    # All automated checks share one generic stage label. Internal stage names,
+    # gate statuses, reason codes, list/match types and PII stay server-side.
     automated_current_stage: str | None = None
     verification_outcome: Literal["NONE", "VERIFICATION_REJECTED", "PENDING_REVIEW"] = "NONE"
     total_selfie_uploads: int = 0
@@ -460,7 +461,11 @@ async def get_session_status(
         biometric_current_stage=case.biometric_current_stage if case is not None else None,
         biometric_failure_codes=biometric_failure_codes,
         biometric_attempts_remaining=biometric_remaining,
-        automated_current_stage=case.automated_current_stage if case is not None else None,
+        automated_current_stage=(
+            AUTOMATED_CLIENT_STAGE
+            if case is not None and case.automated_current_stage
+            else None
+        ),
         verification_outcome=_verification_outcome(case),
         total_selfie_uploads=selfie_upload_count,
         required_action=_required_action(case, failure_codes, biometric_failure_codes),

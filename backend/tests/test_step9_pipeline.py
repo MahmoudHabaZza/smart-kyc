@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
+from app.core.disclosure import AUTOMATED_CLIENT_STAGE, assert_no_internal_automated_terms
 from app.core.enums import AIStatus, AuditAction, StageType
 from app.core.errors import AppError, ErrorCode, TenantAccessDeniedError
 from app.db.tenancy import platform_scope, tenant_scope
@@ -682,7 +683,7 @@ def test_client_session_exposes_only_generic_automated_outcomes(
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["verification_outcome"] == expected_outcome
-    assert body["automated_current_stage"] == "government_check"
+    assert body["automated_current_stage"] == AUTOMATED_CLIENT_STAGE
     assert "blacklist_status" not in body
     assert "government_status" not in body
     assert "automated_failure_codes" not in body
@@ -691,6 +692,67 @@ def test_client_session_exposes_only_generic_automated_outcomes(
         assert secret not in serialised
     for forbidden in ("BLACKLIST_", "GOV_", "INCOMPLETE_", "EXTERNAL_"):
         assert forbidden not in serialised
+
+
+@pytest.mark.parametrize(
+    ("status", "internal_stage", "expected_outcome"),
+    [
+        (
+            CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS,
+            StageType.BLACKLIST_SCREENING,
+            "NONE",
+        ),
+        (CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS, StageType.GOVERNMENT_CHECK, "NONE"),
+        (CaseStatus.AUTOMATED_CHECKS_PASSED, StageType.AUTOMATED_CHECKS_RESULT, "NONE"),
+        (CaseStatus.REJECTED, StageType.BLACKLIST_SCREENING, "VERIFICATION_REJECTED"),
+        (CaseStatus.PENDING_MANUAL_REVIEW, StageType.GOVERNMENT_CHECK, "PENDING_REVIEW"),
+    ],
+)
+def test_client_responses_hide_internal_automated_terms_for_every_outcome(
+    api_client: TestClient,
+    session_factory: async_sessionmaker[AsyncSession],
+    seeded: dict[str, Any],
+    status: CaseStatus,
+    internal_stage: StageType,
+    expected_outcome: str,
+) -> None:
+    import asyncio
+
+    from app.modules.client.router import SessionStatusResponse
+
+    case = asyncio.run(
+        _seed_case(
+            session_factory,
+            seeded["bank_a"],
+            status=CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS,
+        )
+    )
+    token = create_client_token(case.session_id)
+
+    async def mutate() -> None:
+        async with session_factory() as session:
+            with tenant_scope(seeded["bank_a"]):
+                entity = await session.get(VerificationCase, case.id)
+                assert entity is not None
+                entity.status = status
+                entity.automated_current_stage = internal_stage.value
+                entity.automated_failure_codes = [
+                    ErrorCode.BLACKLIST_MATCH.value,
+                    ErrorCode.GOV_UNAVAILABLE.value,
+                ]
+                entity.blacklist_status = "match"
+                entity.government_status = "unavailable"
+                await session.commit()
+
+    asyncio.run(mutate())
+
+    response = api_client.get("/client/session", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["verification_outcome"] == expected_outcome
+    assert body["automated_current_stage"] == AUTOMATED_CLIENT_STAGE
+    assert set(body) == set(SessionStatusResponse.model_fields)
+    assert_no_internal_automated_terms(body)
 
 
 def test_real_automated_dispatch_uses_the_default_queue(

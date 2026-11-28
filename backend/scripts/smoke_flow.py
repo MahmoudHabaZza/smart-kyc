@@ -27,6 +27,7 @@ import httpx
 from PIL import Image
 from sqlalchemy import select
 
+from app.core.disclosure import internal_terms_in_payload
 from app.core.enums import StageType
 from app.db.session import SessionFactory, engine
 from app.db.tenancy import platform_scope, tenant_scope
@@ -70,6 +71,7 @@ EXPECTED_REASON: dict[str, str] = {
 }
 
 FORBIDDEN_CLIENT_TOKENS = ("BLACKLIST_", "GOV_", "EXTERNAL_", "INCOMPLETE_", FULL_NAME, NATIONAL_ID)
+CLIENT_PATH_PREFIX = "/client/"
 
 
 def _png_bytes() -> bytes:
@@ -80,12 +82,27 @@ def _png_bytes() -> bytes:
 
 
 async def _request_json(
-    client: httpx.AsyncClient, method: str, path: str, **kwargs: Any
+    client: httpx.AsyncClient,
+    method: str,
+    path: str,
+    *,
+    client_responses: list[Any] | None = None,
+    **kwargs: Any,
 ) -> dict[str, Any]:
     response = await client.request(method, path, **kwargs)
+    try:
+        payload: Any = response.json()
+    except ValueError:
+        payload = {"text": response.text}
+    if path.startswith(CLIENT_PATH_PREFIX):
+        if client_responses is not None:
+            client_responses.append(payload)
+        leaked = internal_terms_in_payload(payload)
+        if leaked:
+            raise RuntimeError(f"Client response leaked internal automated terms: {leaked}")
     if response.status_code >= 400:
         raise RuntimeError(f"{method} {path} failed: {response.status_code} {response.text}")
-    return cast("dict[str, Any]", response.json())
+    return cast("dict[str, Any]", payload)
 
 
 async def _provision_bank(scenario: str) -> tuple[uuid.UUID, str]:
@@ -135,6 +152,7 @@ async def _poll(
     label: str,
     predicate: Any,
     *,
+    client_responses: list[Any],
     timeout_seconds: float = 180.0,
 ) -> dict[str, Any]:
     deadline = time.monotonic() + timeout_seconds
@@ -145,6 +163,7 @@ async def _poll(
             "GET",
             "/client/session",
             headers={"Authorization": f"Bearer {token}"},
+            client_responses=client_responses,
         )
         last = body
         if predicate(body):
@@ -187,6 +206,7 @@ async def _evidence(bank_id: uuid.UUID, case_id: uuid.UUID) -> dict[str, Any]:
 
 async def _run(scenario: str) -> dict[str, Any]:
     bank_id, raw_key = await _provision_bank(scenario)
+    client_responses: list[Any] = []
     async with httpx.AsyncClient(base_url=API_BASE_URL, timeout=30.0) as client:
         created = await _request_json(
             client,
@@ -204,6 +224,7 @@ async def _run(scenario: str) -> dict[str, Any]:
             "POST",
             "/client/session/redeem",
             json={"launch_token": created["launch_token"]},
+            client_responses=client_responses,
         )
         token = redeemed["access_token"]
         client_headers = {"Authorization": f"Bearer {token}"}
@@ -213,6 +234,7 @@ async def _run(scenario: str) -> dict[str, Any]:
             "/client/consent",
             json={"decision": "accepted", "notice_version": CONSENT_NOTICE_VERSION},
             headers=client_headers,
+            client_responses=client_responses,
         )
         personal = await _request_json(
             client,
@@ -226,6 +248,7 @@ async def _run(scenario: str) -> dict[str, Any]:
                 "gender": GENDER,
             },
             headers=client_headers,
+            client_responses=client_responses,
         )
         case_id = uuid.UUID(personal["case_id"])
 
@@ -239,27 +262,37 @@ async def _run(scenario: str) -> dict[str, Any]:
             "/client/id-document",
             files={"file": ("id.png", image, "image/png")},
             headers=client_headers,
+            client_responses=client_responses,
         )
         await _poll(
             client,
             token,
             "ID verification pass",
             lambda body: body.get("case_status") == CaseStatus.ID_VERIFICATION_PASSED.value,
+            client_responses=client_responses,
             timeout_seconds=120.0,
         )
-        await _request_json(client, "POST", "/client/biometric/start", headers=client_headers)
+        await _request_json(
+            client,
+            "POST",
+            "/client/biometric/start",
+            headers=client_headers,
+            client_responses=client_responses,
+        )
         await _request_json(
             client,
             "POST",
             "/client/selfie",
             files={"file": ("selfie.png", image, "image/png")},
             headers=client_headers,
+            client_responses=client_responses,
         )
         await _poll(
             client,
             token,
             "automated checks to start",
             lambda body: bool(body.get("automated_current_stage")),
+            client_responses=client_responses,
             timeout_seconds=120.0,
         )
         final = await _poll(
@@ -267,10 +300,15 @@ async def _run(scenario: str) -> dict[str, Any]:
             token,
             "terminal automated outcome",
             lambda body: body.get("case_status") == EXPECTED_STATUS[scenario],
+            client_responses=client_responses,
             timeout_seconds=180.0,
         )
 
     evidence = await _evidence(bank_id, case_id)
+    for payload in client_responses:
+        leaked_terms = internal_terms_in_payload(payload)
+        if leaked_terms:
+            raise RuntimeError(f"Client response leaked internal automated terms: {leaked_terms}")
     serialised = json.dumps(final, sort_keys=True)
     leaked = [token for token in FORBIDDEN_CLIENT_TOKENS if token in serialised]
     if leaked:
@@ -288,6 +326,7 @@ async def _run(scenario: str) -> dict[str, Any]:
         "case_id": str(case_id),
         "client": _progress_subset(final),
         "client_response_keys": sorted(final),
+        "client_responses_checked": len(client_responses),
         "internal_evidence": evidence,
         "tipping_off_check": "pass",
     }
