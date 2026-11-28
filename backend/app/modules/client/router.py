@@ -462,9 +462,7 @@ async def get_session_status(
         biometric_failure_codes=biometric_failure_codes,
         biometric_attempts_remaining=biometric_remaining,
         automated_current_stage=(
-            AUTOMATED_CLIENT_STAGE
-            if case is not None and case.automated_current_stage
-            else None
+            AUTOMATED_CLIENT_STAGE if case is not None and case.automated_current_stage else None
         ),
         verification_outcome=_verification_outcome(case),
         total_selfie_uploads=selfie_upload_count,
