@@ -1,0 +1,2033 @@
+{
+  "components": {
+    "schemas": {
+      "AuditLogResponse": {
+        "description": "Sanitised audit entry (IDs and codes only).",
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "actor_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "actor_type": {
+            "title": "Actor Type",
+            "type": "string"
+          },
+          "bank_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bank Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "ip": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ip"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "title": "Metadata",
+            "type": "object"
+          },
+          "sequence_number": {
+            "title": "Sequence Number",
+            "type": "integer"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
+          "target_type": {
+            "title": "Target Type",
+            "type": "string"
+          },
+          "user_agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Agent"
+          }
+        },
+        "required": [
+          "id",
+          "sequence_number",
+          "actor_type",
+          "actor_id",
+          "bank_id",
+          "action",
+          "target_type",
+          "target_id",
+          "metadata",
+          "ip",
+          "user_agent",
+          "created_at"
+        ],
+        "title": "AuditLogResponse",
+        "type": "object"
+      },
+      "BiometricStartResponse": {
+        "description": "Idempotent capture instructions and remaining attempts.",
+        "properties": {
+          "attempts_remaining": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Attempts Remaining",
+            "type": "object"
+          },
+          "capture_instructions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Capture Instructions",
+            "type": "array"
+          },
+          "case_id": {
+            "format": "uuid",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "case_status": {
+            "title": "Case Status",
+            "type": "string"
+          },
+          "idempotent": {
+            "title": "Idempotent",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "case_id",
+          "case_status",
+          "capture_instructions",
+          "attempts_remaining",
+          "idempotent"
+        ],
+        "title": "BiometricStartResponse",
+        "type": "object"
+      },
+      "Body_id_document_client_id_document_post": {
+        "properties": {
+          "file": {
+            "contentMediaType": "application/octet-stream",
+            "description": "One JPEG, PNG or WebP image of the ID front",
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_id_document_client_id_document_post",
+        "type": "object"
+      },
+      "Body_selfie_upload_client_selfie_post": {
+        "properties": {
+          "file": {
+            "contentMediaType": "application/octet-stream",
+            "description": "One JPEG, PNG or WebP selfie",
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_selfie_upload_client_selfie_post",
+        "type": "object"
+      },
+      "ChainVerification": {
+        "description": "Result of walking the whole audit chain in sequence order.",
+        "properties": {
+          "entries_checked": {
+            "title": "Entries Checked",
+            "type": "integer"
+          },
+          "first_broken_sequence": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Broken Sequence"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "valid": {
+            "title": "Valid",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "valid",
+          "entries_checked"
+        ],
+        "title": "ChainVerification",
+        "type": "object"
+      },
+      "ComponentHealth": {
+        "description": "Result of one dependency probe.",
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "latency_ms": {
+            "minimum": 0.0,
+            "title": "Latency Ms",
+            "type": "number"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ComponentStatus"
+          }
+        },
+        "required": [
+          "status",
+          "latency_ms"
+        ],
+        "title": "ComponentHealth",
+        "type": "object"
+      },
+      "ComponentStatus": {
+        "description": "Status of a single infrastructure component.",
+        "enum": [
+          "ok",
+          "error"
+        ],
+        "title": "ComponentStatus",
+        "type": "string"
+      },
+      "ConsentNotice": {
+        "description": "A localised, versioned notice with a verifiable content hash.",
+        "properties": {
+          "content_hash": {
+            "title": "Content Hash",
+            "type": "string"
+          },
+          "language": {
+            "title": "Language",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "language",
+          "text",
+          "content_hash"
+        ],
+        "title": "ConsentNotice",
+        "type": "object"
+      },
+      "ConsentRequest": {
+        "description": "Applicant consent decision for a specific notice version.",
+        "properties": {
+          "decision": {
+            "enum": [
+              "accepted",
+              "declined"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "notice_version": {
+            "maxLength": 20,
+            "minLength": 1,
+            "title": "Notice Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision",
+          "notice_version"
+        ],
+        "title": "ConsentRequest",
+        "type": "object"
+      },
+      "ConsentResponse": {
+        "description": "Consent decision outcome, including the bank return URL on decline.",
+        "properties": {
+          "decision": {
+            "title": "Decision",
+            "type": "string"
+          },
+          "idempotent": {
+            "title": "Idempotent",
+            "type": "boolean"
+          },
+          "return_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Return Url"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "session_status": {
+            "$ref": "#/components/schemas/SessionStatus"
+          }
+        },
+        "required": [
+          "session_id",
+          "decision",
+          "session_status",
+          "idempotent",
+          "return_url"
+        ],
+        "title": "ConsentResponse",
+        "type": "object"
+      },
+      "CreateSessionRequest": {
+        "description": "Bank's own application reference plus its pre-registered return URL.",
+        "properties": {
+          "client_reference": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Client Reference",
+            "type": "string"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ar",
+                  "en"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "return_url": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Return Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "client_reference",
+          "return_url"
+        ],
+        "title": "CreateSessionRequest",
+        "type": "object"
+      },
+      "CreateSessionResponse": {
+        "description": "Session identifiers and the single-use launch token.",
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "launch_token": {
+            "title": "Launch Token",
+            "type": "string"
+          },
+          "launch_url": {
+            "title": "Launch Url",
+            "type": "string"
+          },
+          "reused": {
+            "title": "Reused",
+            "type": "boolean"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SessionStatus"
+          }
+        },
+        "required": [
+          "session_id",
+          "launch_token",
+          "launch_url",
+          "expires_at",
+          "status",
+          "reused"
+        ],
+        "title": "CreateSessionResponse",
+        "type": "object"
+      },
+      "DecisionOutcome": {
+        "description": "The four possible verification outcomes (Decision 2).",
+        "enum": [
+          "verified",
+          "rejected",
+          "pending_manual_review",
+          "resubmission_required",
+          "cancelled"
+        ],
+        "title": "DecisionOutcome",
+        "type": "string"
+      },
+      "DecisionPullResponse": {
+        "description": "Polling response; signed fields are present only in the FINAL state.\n\nPENDING and PENDING_REVIEW deliberately carry no payload, signature, kid,\nreason codes or internal scores. The signed payload remains the only\nauthoritative decision; a bank must never act on this object alone.",
+        "properties": {
+          "algorithm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Algorithm"
+          },
+          "decision_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Id"
+          },
+          "kid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kid"
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payload"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "signature": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signature"
+          },
+          "state": {
+            "enum": [
+              "PENDING",
+              "PENDING_REVIEW",
+              "FINAL"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DecisionOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "state",
+          "session_id"
+        ],
+        "title": "DecisionPullResponse",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HealthResponse": {
+        "description": "Successful health response (an unhealthy API returns the error envelope).",
+        "properties": {
+          "checks": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ComponentHealth"
+            },
+            "title": "Checks",
+            "type": "object"
+          },
+          "status": {
+            "$ref": "#/components/schemas/OverallStatus"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "version",
+          "checks"
+        ],
+        "title": "HealthResponse",
+        "type": "object"
+      },
+      "IdDocumentUploadResponse": {
+        "description": "Confirmation for one encrypted, normalised ID-front image.",
+        "properties": {
+          "case_id": {
+            "format": "uuid",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "case_status": {
+            "title": "Case Status",
+            "type": "string"
+          },
+          "checksum_sha256": {
+            "title": "Checksum Sha256",
+            "type": "string"
+          },
+          "document_id": {
+            "format": "uuid",
+            "title": "Document Id",
+            "type": "string"
+          },
+          "duplicate_document_hash": {
+            "title": "Duplicate Document Hash",
+            "type": "boolean"
+          },
+          "next_step": {
+            "title": "Next Step",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "document_id",
+          "case_id",
+          "case_status",
+          "version",
+          "checksum_sha256",
+          "duplicate_document_hash",
+          "next_step"
+        ],
+        "title": "IdDocumentUploadResponse",
+        "type": "object"
+      },
+      "LoginRequest": {
+        "description": "Email/password credentials.",
+        "properties": {
+          "email": {
+            "maxLength": 320,
+            "minLength": 3,
+            "title": "Email",
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ],
+        "title": "LoginRequest",
+        "type": "object"
+      },
+      "LoginResponse": {
+        "description": "Short-lived bearer token (refresh tokens are intentionally deferred).",
+        "properties": {
+          "access_token": {
+            "title": "Access Token",
+            "type": "string"
+          },
+          "expires_in": {
+            "title": "Expires In",
+            "type": "integer"
+          },
+          "token_type": {
+            "default": "bearer",
+            "title": "Token Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "access_token",
+          "expires_in"
+        ],
+        "title": "LoginResponse",
+        "type": "object"
+      },
+      "MeResponse": {
+        "description": "Minimal identity payload for the current token.",
+        "properties": {
+          "bank_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bank Id"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "full_name": {
+            "title": "Full Name",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "is_active": {
+            "title": "Is Active",
+            "type": "boolean"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "full_name",
+          "role",
+          "bank_id",
+          "is_active"
+        ],
+        "title": "MeResponse",
+        "type": "object"
+      },
+      "OverallStatus": {
+        "description": "Aggregated API status.",
+        "enum": [
+          "ok",
+          "degraded"
+        ],
+        "title": "OverallStatus",
+        "type": "string"
+      },
+      "PersonalInfoCorrectionResponse": {
+        "description": "Correction confirmation; only stable field names are returned.",
+        "properties": {
+          "case_id": {
+            "format": "uuid",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "case_status": {
+            "title": "Case Status",
+            "type": "string"
+          },
+          "changed_fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Changed Fields",
+            "type": "array"
+          },
+          "message": {
+            "default": "Personal information corrected and verification restarted.",
+            "title": "Message",
+            "type": "string"
+          },
+          "national_id_masked": {
+            "title": "National Id Masked",
+            "type": "string"
+          },
+          "next_step": {
+            "title": "Next Step",
+            "type": "string"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "case_id",
+          "case_status",
+          "national_id_masked",
+          "next_step",
+          "changed_fields"
+        ],
+        "title": "PersonalInfoCorrectionResponse",
+        "type": "object"
+      },
+      "PersonalInfoRequest": {
+        "description": "Raw applicant input; field-level validation returns stable codes.",
+        "properties": {
+          "address": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Address",
+            "type": "string"
+          },
+          "date_of_birth": {
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Date Of Birth",
+            "type": "string"
+          },
+          "full_name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Full Name",
+            "type": "string"
+          },
+          "gender": {
+            "maxLength": 16,
+            "minLength": 1,
+            "title": "Gender",
+            "type": "string"
+          },
+          "national_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "National Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "full_name",
+          "date_of_birth",
+          "address",
+          "national_id",
+          "gender"
+        ],
+        "title": "PersonalInfoRequest",
+        "type": "object"
+      },
+      "PersonalInfoResponse": {
+        "description": "Onboarding confirmation; the national ID is always masked.",
+        "properties": {
+          "case_id": {
+            "format": "uuid",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "case_status": {
+            "title": "Case Status",
+            "type": "string"
+          },
+          "message": {
+            "default": "Personal information recorded.",
+            "title": "Message",
+            "type": "string"
+          },
+          "national_id_masked": {
+            "title": "National Id Masked",
+            "type": "string"
+          },
+          "next_step": {
+            "title": "Next Step",
+            "type": "string"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "case_id",
+          "case_status",
+          "national_id_masked",
+          "next_step"
+        ],
+        "title": "PersonalInfoResponse",
+        "type": "object"
+      },
+      "RedeemRequest": {
+        "description": "The launch token embedded in the bank redirect.",
+        "properties": {
+          "launch_token": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Launch Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "launch_token"
+        ],
+        "title": "RedeemRequest",
+        "type": "object"
+      },
+      "RedeemResponse": {
+        "description": "Short-lived client JWT bound to the redeemed session.",
+        "properties": {
+          "access_token": {
+            "title": "Access Token",
+            "type": "string"
+          },
+          "expires_in": {
+            "title": "Expires In",
+            "type": "integer"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "token_type": {
+            "default": "bearer",
+            "title": "Token Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "access_token",
+          "expires_in",
+          "session_id"
+        ],
+        "title": "RedeemResponse",
+        "type": "object"
+      },
+      "RedirectInfo": {
+        "description": "Untrusted return hint; the bank trusts only signed webhook/pull decisions.",
+        "properties": {
+          "redirect_url": {
+            "title": "Redirect Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "redirect_url"
+        ],
+        "title": "RedirectInfo",
+        "type": "object"
+      },
+      "SelfieUploadResponse": {
+        "description": "Confirmation for one encrypted selfie version (no scores or keys).",
+        "properties": {
+          "case_id": {
+            "format": "uuid",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "case_status": {
+            "title": "Case Status",
+            "type": "string"
+          },
+          "checksum_sha256": {
+            "title": "Checksum Sha256",
+            "type": "string"
+          },
+          "document_id": {
+            "format": "uuid",
+            "title": "Document Id",
+            "type": "string"
+          },
+          "duplicate_selfie_hash": {
+            "title": "Duplicate Selfie Hash",
+            "type": "boolean"
+          },
+          "next_step": {
+            "title": "Next Step",
+            "type": "string"
+          },
+          "selfie_equals_id_image": {
+            "title": "Selfie Equals Id Image",
+            "type": "boolean"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "document_id",
+          "case_id",
+          "case_status",
+          "version",
+          "checksum_sha256",
+          "duplicate_selfie_hash",
+          "selfie_equals_id_image",
+          "next_step"
+        ],
+        "title": "SelfieUploadResponse",
+        "type": "object"
+      },
+      "SessionStatus": {
+        "description": "Bank session lifecycle (distinct from ``CaseStatus``).",
+        "enum": [
+          "initiated",
+          "consumed",
+          "consent_pending",
+          "consented",
+          "personal_info_submitted",
+          "linked_to_case",
+          "completed",
+          "cancelled_consent_declined",
+          "rejected",
+          "expired"
+        ],
+        "title": "SessionStatus",
+        "type": "string"
+      },
+      "SessionStatusResponse": {
+        "description": "Progress payload polled by the client frontend.",
+        "properties": {
+          "automated_current_stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Automated Current Stage"
+          },
+          "biometric_attempts_remaining": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Biometric Attempts Remaining",
+            "type": "object"
+          },
+          "biometric_current_stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Biometric Current Stage"
+          },
+          "biometric_failure_codes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Biometric Failure Codes",
+            "type": "array"
+          },
+          "case_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Status"
+          },
+          "current_step": {
+            "title": "Current Step",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id_current_stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id Current Stage"
+          },
+          "id_document_uploaded": {
+            "default": false,
+            "title": "Id Document Uploaded",
+            "type": "boolean"
+          },
+          "id_document_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id Document Version"
+          },
+          "id_failure_codes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Id Failure Codes",
+            "type": "array"
+          },
+          "id_mismatched_fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Id Mismatched Fields",
+            "type": "array"
+          },
+          "last_error_codes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Last Error Codes",
+            "type": "array"
+          },
+          "redirect": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RedirectInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required_action": {
+            "default": "NONE",
+            "enum": [
+              "UPLOAD_NEW_ID_IMAGE",
+              "CORRECT_PERSONAL_DATA",
+              "CAPTURE_NEW_SELFIE",
+              "WAIT",
+              "NONE"
+            ],
+            "title": "Required Action",
+            "type": "string"
+          },
+          "retry_counters_remaining": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Retry Counters Remaining",
+            "type": "object"
+          },
+          "return_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Return Url"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "session_status": {
+            "$ref": "#/components/schemas/SessionStatus"
+          },
+          "total_selfie_uploads": {
+            "default": 0,
+            "title": "Total Selfie Uploads",
+            "type": "integer"
+          },
+          "total_uploads_remaining": {
+            "default": 0,
+            "title": "Total Uploads Remaining",
+            "type": "integer"
+          },
+          "verification_outcome": {
+            "default": "NONE",
+            "enum": [
+              "NONE",
+              "VERIFIED",
+              "VERIFICATION_REJECTED",
+              "PENDING_REVIEW"
+            ],
+            "title": "Verification Outcome",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "session_status",
+          "case_status",
+          "current_step",
+          "retry_counters_remaining",
+          "expires_at",
+          "return_url"
+        ],
+        "title": "SessionStatusResponse",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "AI-powered remote identity verification for banks (Egyptian national ID).",
+    "title": "Smart e-KYC Platform",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/.well-known/ekyc-keys": {
+      "get": {
+        "description": "Return the JWKS; retired keys remain listed until explicitly removed.",
+        "operationId": "ekyc_keys__well_known_ekyc_keys_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "title": "Response Ekyc Keys  Well Known Ekyc Keys Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Published Ed25519 public keys",
+        "tags": [
+          "signing"
+        ]
+      }
+    },
+    "/audit/logs": {
+      "get": {
+        "description": "Filter and paginate the append-only log in sequence order.",
+        "operationId": "list_logs_audit_logs_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "action",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Action"
+            }
+          },
+          {
+            "in": "query",
+            "name": "actor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Actor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "target",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Target"
+            }
+          },
+          {
+            "in": "query",
+            "name": "bank_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Bank Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AuditLogResponse"
+                  },
+                  "title": "Response List Logs Audit Logs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List audit entries",
+        "tags": [
+          "audit"
+        ]
+      }
+    },
+    "/audit/verify": {
+      "get": {
+        "description": "Report the first broken sequence number, if the chain was tampered with.",
+        "operationId": "verify_audit_verify_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChainVerification"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Verify the audit hash chain",
+        "tags": [
+          "audit"
+        ]
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "description": "Verify credentials, throttle failures and return a short-lived JWT.",
+        "operationId": "login_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Authenticate a platform user",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/me": {
+      "get": {
+        "description": "Return the authenticated user's DB-sourced identity.",
+        "operationId": "me_auth_me_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Describe the current user",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/bank/sessions": {
+      "post": {
+        "description": "Create a session (or reissue a token) for a bank's client_reference.",
+        "operationId": "start_session_bank_sessions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateSessionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start a verification session",
+        "tags": [
+          "bank"
+        ]
+      }
+    },
+    "/bank/sessions/{session_id}/decision": {
+      "get": {
+        "description": "Return PENDING/PENDING_REVIEW, or a FINAL signed payload to verify.",
+        "operationId": "get_signed_decision_bank_sessions__session_id__decision_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionPullResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Poll a bank session for a signed decision",
+        "tags": [
+          "bank-decisions"
+        ]
+      }
+    },
+    "/client/biometric/start": {
+      "post": {
+        "description": "Idempotently enter biometric capture after a passed ID check.",
+        "operationId": "biometric_start_client_biometric_start_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BiometricStartResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Start biometric verification",
+        "tags": [
+          "client"
+        ]
+      }
+    },
+    "/client/consent": {
+      "post": {
+        "description": "Accept or decline the notice; the decision is final and idempotent.",
+        "operationId": "consent_client_consent_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConsentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsentResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Record consent",
+        "tags": [
+          "client"
+        ]
+      }
+    },
+    "/client/consent-notice": {
+      "get": {
+        "description": "Return the current versioned, locally stored notice and its content hash.",
+        "operationId": "consent_notice_client_consent_notice_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "lang",
+            "required": false,
+            "schema": {
+              "default": "ar",
+              "pattern": "^(ar|en)$",
+              "title": "Lang",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsentNotice"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get the consent notice",
+        "tags": [
+          "client"
+        ]
+      }
+    },
+    "/client/id-document": {
+      "post": {
+        "description": "Validate, encrypt and persist the portrait-side ID document.",
+        "operationId": "id_document_client_id_document_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_id_document_client_id_document_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdDocumentUploadResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Upload one ID-front image",
+        "tags": [
+          "client"
+        ]
+      }
+    },
+    "/client/personal-info": {
+      "post": {
+        "description": "Encrypt PII and create the verification case in one transaction.",
+        "operationId": "personal_info_client_personal_info_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonalInfoRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalInfoResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Submit personal information",
+        "tags": [
+          "client"
+        ]
+      }
+    },
+    "/client/personal-info/correction": {
+      "post": {
+        "description": "Validate a full replacement payload and re-dispatch from resubmission.",
+        "operationId": "personal_info_correction_client_personal_info_correction_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonalInfoRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalInfoCorrectionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Correct personal information and restart ID verification",
+        "tags": [
+          "client"
+        ]
+      }
+    },
+    "/client/selfie": {
+      "post": {
+        "description": "Validate, encrypt and persist one selfie for liveness and face match.",
+        "operationId": "selfie_upload_client_selfie_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_selfie_upload_client_selfie_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelfieUploadResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Upload one encrypted selfie",
+        "tags": [
+          "client"
+        ]
+      }
+    },
+    "/client/session": {
+      "get": {
+        "description": "Return session/case progress, ID-stage info and stable error codes.",
+        "operationId": "get_session_status_client_session_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Poll session progress",
+        "tags": [
+          "client"
+        ]
+      }
+    },
+    "/client/session/redeem": {
+      "post": {
+        "description": "Atomically consume a single-use token and issue a short-lived client JWT.",
+        "operationId": "redeem_launch_token_client_session_redeem_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RedeemRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedeemResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Redeem a launch token",
+        "tags": [
+          "client"
+        ]
+      }
+    },
+    "/client/session/redirect": {
+      "get": {
+        "description": "Redirect to the registered URL with only a session id and generic outcome.",
+        "operationId": "client_session_redirect_client_session_redirect_get",
+        "responses": {
+          "307": {
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Redirect the applicant to the bank's registered return URL",
+        "tags": [
+          "client"
+        ]
+      }
+    },
+    "/health": {
+      "get": {
+        "description": "Return 200 when both dependencies are healthy, otherwise 503.",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Check the API and its dependencies",
+        "tags": [
+          "ops"
+        ]
+      }
+    }
+  }
+}

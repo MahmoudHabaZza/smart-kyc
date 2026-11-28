@@ -1,11 +1,13 @@
-# Flow mapping (Step 11A: bank app → client → ID upload → biometric selfie → automated checks → signed decision → bank/client hand-off)
+# Flow mapping (Step 11B: bank app → client → ID upload → biometric selfie → automated checks → signed decision → bank/client/mock-bank hand-off)
 
 This document is the contract between the frontend, the bank's own app and the
 backend. Status names and DB values are also listed in `docs/status-mapping.md`.
 Step 9 adds backend-triggered completeness, mock blacklist and mock government
 checks; Step 10 adds deterministic scoring; Step 11A signs terminal decisions,
-delivers them through an authenticated outbox and exposes bank pull plus client
-redirect. Manual-review APIs and the mock bank service are still not implemented.
+delivers them through an authenticated outbox and exposes bank pull plus an
+untrusted client redirect; Step 11B adds an independent dev-only mock bank
+receiver that verifies the exported raw-byte contract. Manual-review and admin
+APIs are still not implemented.
 
 ## Actors and credentials
 
@@ -26,7 +28,7 @@ stored only as SHA-256 hashes; the raw key is printed once by the CLI.
 | `POST` | `/bank/sessions` | Bank API key | Create a session, or reissue a launch token for an open `client_reference` |
 | `GET` | `/.well-known/ekyc-keys` | None | Published Ed25519 public JWKS for signature verification |
 | `GET` | `/bank/sessions/{session_id}/decision` | Bank API key | Pull one unexpired signed decision with canonical payload and signature |
-| `GET` | `/client/session/redirect` | Client JWT | `303` to the registered `return_url` with only a signed-status envelope |
+| `GET` | `/client/session/redirect` | Client JWT | `303` to the registered `return_url` with only `session_id` and lowercase `outcome` (untrusted) |
 | `POST` | `/client/session/redeem` | None (public, IP-limited) | Atomically consume a single-use launch token and issue a client JWT |
 | `GET` | `/client/session` | Client JWT | Poll session/case status, current step, retry counters, ID/biometric progress, `automated_current_stage`, generic `verification_outcome`, upload totals, `required_action` and stable error codes |
 | `GET` | `/client/consent-notice?lang=ar` (or `en`) | None | Return the current versioned notice and its content hash |
@@ -40,6 +42,13 @@ All errors use `{"error": {"code", "message", "details"}}`. Personal-information
 validation details contain `{"errors": [{"field": ..., "code": ...}]}` with the
 field codes from `FieldErrorCode` in `app/core/errors.py`; `INVALID_FILE`
 details contain `reason_code` and `attempts_remaining`.
+
+The separate dev-only `mock_bank` service (Compose port `9000`) exposes
+`GET /health`, `POST /applications`, `POST /webhook`, `GET /decisions` and
+`GET /decisions/{session_id}`. It is an independent verifier, not a platform
+client endpoint: it has no API keys, no platform secrets and no access to the
+platform database. Its webhook contract and error codes are authoritative in
+`docs/bank-integration.md`.
 
 ## Frontend step mapping
 
@@ -417,10 +426,13 @@ outbox row is queued after commit. Audits use `decision_started`,
 `verification_in_progress`. The response never contains scores, reason codes,
 risk labels, weights, thresholds, gate statuses or a breakdown. The dev smoke
 script exposes an internal breakdown only in its printed JSON and accepts
-`--expect verified|pending_manual_review|rejected`, `--approval-threshold` and
-`--ai-scenario` for disposable smoke banks.
+`--expect verified|rejected|pending_manual_review|cancelled`,
+`--approval-threshold`, `--ai-scenario`, `--via-mock-bank`, `--webhook-down N`
+and `--tamper-check` for disposable smoke banks. Every smoke result prints
+`outcome`, `kid`, `signature_verified`, `delivery_attempts` and
+`client_redirect_url`.
 
-## Signed decisions and bank/client hand-off (Step 11A)
+## Signed decisions and bank/client hand-off (Steps 11A/11B)
 
 Terminal outcomes are `verified`, `rejected` and the new pre-case `cancelled`;
 `pending_manual_review` and `resubmission_required` remain unsigned. A signed
@@ -456,6 +468,19 @@ result or score is disclosed. Audits use `decision_signed`, `signature_failed`,
 `decision_delivery_permanent_failure`, `decision_delivery_expired`,
 `callback_url_rejected`, `decision_pulled_by_bank` and
 `client_redirect_issued`.
+
+Step 11B adds the independent receiver to this flow. The smoke tool registers
+the same opaque `client_reference` at `POST /applications` on `mock_bank`, then
+provisions the platform bank with a dev-only callback URL. When the real outbox
+POSTs the decision, the receiver verifies all six headers, requires its
+independently canonicalized bytes to equal the raw body, resolves the kid from
+its own JWKS cache, checks the UUIDv5 delivery id and Ed25519 signature, and
+stores the PII-free decision. Exact retries are deduplicated; `503` injection
+forces outbox retries, and a tampered body with the original signature is
+rejected with `401 SIGNATURE_INVALID` without changing the stored outcome. A
+`pending_manual_review` pull stays `PENDING_REVIEW` with no payload/signature, so
+no signed delivery or redirect signature exists. No receiver data is written to
+the platform's tenant-scoped or audit tables.
 
 ## AI pipeline dispatch (Step 6)
 

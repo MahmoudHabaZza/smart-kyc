@@ -2,10 +2,11 @@
 
 AI-powered remote identity verification for banks (Egyptian national ID).
 This repository is developed **one step per commit**; the current state is
-**Step 11A: signed decisions and the bank delivery outbox**.
-Automated checks and the decision are backend-triggered only. Terminal decisions
-are signed with Ed25519, delivered through a durable outbox and can be pulled by
-the bank; reviewer APIs and the mock bank service are still out of scope.
+**Step 11B: signed decisions, bank delivery outbox and an independent mock bank
+receiver**. Automated checks and the decision are backend-triggered only.
+Terminal decisions are signed with Ed25519, delivered through a durable outbox,
+can be pulled by the bank and are independently verified by a dev-only mock bank
+service; reviewer and admin APIs are still out of scope.
 
 ## What exists today
 
@@ -57,13 +58,15 @@ the bank; reviewer APIs and the mock bank service are still out of scope.
   floors, one PII-free `score_evaluations` row per case and watchdog coverage for
   `decision_in_progress`. A low score, bad config or engine error never
   auto-approves and never rejects by itself; all route to manual review.
-- Step 11A signed delivery: every terminal `VERIFIED`, `REJECTED` or `CANCELLED`
-  decision carries a versioned, PII-free canonical payload and Ed25519
-  signature; one durable tenant-scoped outbox row retries public HTTPS callbacks
-  with SSRF pinning. Banks pull decisions by session, and clients receive only
-  a signed-status redirect. Manual-review decisions remain unsigned.
+- Step 11A/11B signed delivery: every terminal `VERIFIED`, `REJECTED` or
+  `CANCELLED` decision carries a versioned, PII-free canonical payload and
+  Ed25519 signature; one durable tenant-scoped outbox row retries public HTTPS
+  callbacks with SSRF pinning. Banks pull decisions by session, clients receive
+  only an untrusted redirect hint, and a separate mock bank service verifies the
+  raw webhook bytes against its own JWKS cache and SQLite store. Manual-review
+  decisions remain unsigned.
 - Docker Compose stack: `api`, `worker`, `ai_worker`, `beat`, `postgres`,
-  `redis`.
+  `redis`, `mock_bank`.
 - pytest, ruff, mypy and pre-commit configuration.
 
 ## Layout
@@ -95,8 +98,10 @@ backend/
     external/             mock government/blacklist clients, wrapper, scenarios, CLI
     workers/              Celery app, tasks, pipeline runner, ID/biometric/automated stages and hooks
     storage/              encrypted storage, envelope encryption and cleanup
+  mock_bank/              independent dev-only webhook receiver, verifier and SQLite store
   alembic/                migration environment and versions
-  docs/                   status-mapping.md, flow-mapping.md, scoring.md, data-ownership.md, ai-provider-guide.md
+  docs/                   status-mapping.md, flow-mapping.md, scoring.md, data-ownership.md, ai-provider-guide.md, bank-integration.md, openapi.json
+  scripts/                operator CLIs, smoke_flow.py, setup_mock_bank.py, export_openapi.py
   tests/
   Dockerfile, docker-compose.yml, pyproject.toml, uv.lock, .env.example
 ```
@@ -117,7 +122,7 @@ cd backend
 cp .env.example .env        # set real secrets (at least outside development)
 docker compose up -d --build
 curl http://localhost:8000/health
-docker compose logs -f api worker ai_worker beat
+docker compose logs -f api worker ai_worker beat mock_bank
 docker compose down         # never add -v: it erases dev data
 ```
 
@@ -125,7 +130,7 @@ docker compose down         # never add -v: it erases dev data
 missing. Never commit `.env`. The images install with **uv** using the committed
 `uv.lock` (`uv sync --frozen`); pip is used only to install uv itself inside the
 build image. Docker Compose runs real Linux Celery prefork workers and is the
-supported way to run API, workers, beat, PostgreSQL and Redis.
+supported way to run API, workers, beat, PostgreSQL, Redis and the dev mock bank.
 
 ### Host-on-Windows note
 
@@ -139,7 +144,7 @@ stack.
 
 `docker builder prune` is safe for reclaiming disposable build cache. Never run
 `docker compose down -v` or `docker volume prune` unless you intend to erase
-local development database, Redis and uploaded-document data.
+local development database, Redis, uploaded-document and mock-bank receiver data.
 
 ### Security keys and startup
 
@@ -164,6 +169,8 @@ ring with `python -m app.modules.signing.cli show`. Only `SIGNING_ACTIVE_KID`
 signs new payloads; retired kids remain published at `GET /.well-known/ekyc-keys`
 so old signatures stay verifiable. No usable key is hard-coded in application
 code, and development-only example keys must be replaced before deployment.
+`mock_bank` receives only the public JWKS URL; it imports nothing from `app`,
+receives no platform secrets and cannot sign anything.
 
 ### AI providers and pipeline (Step 6)
 
@@ -299,7 +306,9 @@ Endpoints (full contract, curl flow and error codes in
   `verification_outcome` (`NONE`, `VERIFICATION_REJECTED`, `PENDING_REVIEW`);
   screening statuses, reason codes, list/match types and PII stay server-side.
 - `GET /client/session/redirect` — client JWT; `303` to the exact registered
-  `return_url` with only `decision_id`, `status`, `signature` and `kid`.
+  `return_url` with only `session_id` and lowercase `outcome`
+  (`verified|rejected|pending_review|cancelled`). It carries no signature,
+  decision id, reason code or score and must be treated as untrusted.
 - `POST /client/id-document` — client JWT and one multipart `file` field;
   validates and encrypts the ID front, stores only opaque metadata and moves
   the case to `id_verification_in_progress`.
@@ -540,7 +549,7 @@ national IDs. Stage results, audit rows, decisions and logs likewise carry only
 identifiers, stage names, stable codes, counts, field/list/match-type labels and
 the non-PII `name_similarity` ratio - never field values.
 
-## Signed decisions and delivery (Step 11A)
+## Signed decisions and delivery (Steps 11A/11B)
 
 Every terminal `Decision` (`verified`, `rejected` or `cancelled`) is signed in
 the same transaction that persists it and creates its outbox row. Signing uses
@@ -550,7 +559,8 @@ microsecond UTC timestamps ending in `Z`. The version-1 payload contains only
 `decided_at`, `issued_at`, `expires_at`, `nonce`, `kid`, `summary`, plus
 `reason_codes` for `rejected`/`cancelled`. No score, threshold, PII or image is
 ever signed or disclosed to the applicant. `decision_ttl_seconds` (300) bounds
-replay by both the bank pull and the delivery worker.
+replay by both the bank pull and the delivery worker. The exact contract,
+frozen vectors and Python/Node examples are in `docs/bank-integration.md`.
 
 `create_decision` is idempotent per case/session. A signing failure for
 `verified` downgrades to `pending_manual_review` with `SIGNATURE_FAILURE` and no
@@ -565,23 +575,104 @@ One tenant-scoped `decision_deliveries` row uses a deterministic UUID derived
 from the decision id. Statuses are `pending`, `processing`, `sent`, `failed`,
 `permanent_failure` and `expired`. A bank without a callback URL gets a
 `permanent_failure` row with `CALLBACK_URL_MISSING`. The POST sends the raw
-canonical JSON with `Content-Type: application/json` and
-`X-EKYC-Decision-Id`, `X-EKYC-Kid`, `X-EKYC-Signature`, `X-EKYC-Nonce`; redirects
-are never followed. Only 2xx is success: 408/429 and transport errors retry
-with exponential backoff, redirects and most 4xx are permanent, and
+canonical JSON with `Content-Type: application/json` and these headers:
+
+| Header | Meaning |
+| --- | --- |
+| `X-EKYC-Decision-Id` | Equals `payload.decision_id`. |
+| `X-EKYC-Delivery-Id` | Stable UUIDv5 from the decision id; identical on every retry. |
+| `X-EKYC-Timestamp` | UTC send time; a fresh value is sent on each attempt. |
+| `X-EKYC-Kid` | Signing key id; matches `payload.kid`. |
+| `X-EKYC-Signature` | Unpadded base64url Ed25519 signature of the raw body. |
+| `X-EKYC-Nonce` | Equals `payload.nonce`. |
+
+Redirects are never followed. Only 2xx is success: 408/429 and transport errors
+retry with exponential backoff, redirects and most 4xx are permanent, and
 `delivery_max_age_seconds` (86400) expires stale rows. Callback URLs are
 validated when stored and resolved again immediately before each send; only
 public IP literals are dialled, with the original `Host` and TLS SNI preserved.
 `CALLBACK_ALLOW_PRIVATE_HOSTS=true` is a development-only mock-receiver escape
-hatch.
+hatch; Compose sets it explicitly for `mock_bank` even when `.env` says `false`.
 
-A bank app pulls `GET /bank/sessions/{session_id}/decision` with its API key and
-verifies `payload` against `signature`, `kid` and the published JWKS. An
-unavailable, unsigned or expired decision returns `DECISION_NOT_AVAILABLE`.
-Applicants call `GET /client/session/redirect` with their client JWT and receive
-a `303` to the exact registered `return_url` carrying only `decision_id`,
-`status`, `signature` and `kid`. Blacklist, government, scoring and reason-code
-details never enter the redirect or any client response.
+A bank app pulls `GET /bank/sessions/{session_id}/decision` with its API key.
+`PENDING` and `PENDING_REVIEW` expose only `state` and `session_id`; `FINAL`
+alone includes `payload`, `signature`, `kid`, `algorithm`, `decision_id` and
+`status`. An unavailable, unsigned or expired decision returns
+`DECISION_NOT_AVAILABLE`, and another bank's session returns `404`. Applicants
+call `GET /client/session/redirect` with their client JWT and receive a `303` to
+the exact registered `return_url` carrying only `session_id` and a lowercase
+`outcome` (`verified|rejected|pending_review|cancelled`). `GET /client/session`
+carries the same untrusted hint as `redirect.redirect_url`. Blacklist,
+government, scoring, signature and reason-code details never enter the redirect
+or any client response.
+
+## Mock bank receiver (Step 11B)
+
+`mock_bank` is a separate dev-only FastAPI process on port `9000`. It imports
+nothing from `app`, receives no platform secrets and owns an independent SQLite
+database in the `mock_bank_data` volume. Its tables are `applications` (opaque
+client references plus dev outage counters), `webhook_attempts` (status-code
+history, including injected failures) and `decisions` (one row per unique
+`session_id`, keyed by the stable `delivery_id`). Only PII-free signed payloads
+and transport metadata are stored.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `ENVIRONMENT` | `development` | Failure injection is refused outside development. |
+| `MOCK_BANK_PORT` | `9000` | Host port published by Compose. |
+| `MOCK_BANK_DB_PATH` | `mock_bank.sqlite3` | Receiver-owned SQLite file. |
+| `MOCK_BANK_JWKS_URL` | `http://api:8000/.well-known/ekyc-keys` | Public key source; no private keys. |
+| `MOCK_BANK_JWKS_CACHE_SECONDS` | `300` | JWKS cache TTL; unknown kids force one refetch. |
+| `MOCK_BANK_TIMESTAMP_TOLERANCE` | `300` | Replay window in seconds. |
+| `MOCK_BANK_VECTOR_PATH` | `tests/vectors/signing_vectors.json` | Shared frozen vectors used by receiver tests. |
+
+Receiver endpoints:
+
+- `GET /health` — readiness, environment, non-secret counts and JWKS cache state.
+- `POST /applications` — register an opaque `client_reference`; optional
+  `failures_remaining` (0–20) is development-only failure injection and returns
+  `403` elsewhere. Re-registration is idempotent and resets the counter.
+- `POST /webhook` — verify and accept a signed decision; missing headers are
+  `400 MISSING_HEADER`, invalid signatures are `401 SIGNATURE_INVALID`, exact
+  duplicates return `2xx` with `status: duplicate`, and a changed body with the
+  same delivery id is `400 DELIVERY_CONFLICT`.
+- `GET /decisions` — list non-PII decision summaries.
+- `GET /decisions/{session_id}` — one accepted decision with its canonical
+  payload, signature, verified kid and attempt count.
+
+Verification order is: require all six headers and the ±300 s timestamp window,
+parse the body, independently canonicalize it and require an exact raw-byte
+match, cross-check header/payload ids, kid and nonce, require a UUIDv5 delivery
+id, resolve the kid from its own JWKS cache (one forced refetch on a miss),
+verify the Ed25519 signature over the raw bytes, then check payload expiry and
+timestamp consistency. Invalid deliveries are never stored; the smoke
+`--tamper-check` proves this with a shape-valid changed outcome and the original
+signature.
+
+`scripts/setup_mock_bank.py` creates the schema idempotently before Uvicorn
+starts, and the service also calls `initialize()` on first use. To drive the
+complete real-worker flow from `backend` while Compose is running:
+
+```bash
+docker compose exec -T -e DEBUG=false -e LOG_LEVEL=WARNING api \
+  python scripts/smoke_flow.py happy --via-mock-bank
+docker compose exec -T -e DEBUG=false -e LOG_LEVEL=WARNING api \
+  python scripts/smoke_flow.py happy --via-mock-bank --webhook-down 2 --tamper-check
+docker compose exec -T -e DEBUG=false -e LOG_LEVEL=WARNING api \
+  python scripts/smoke_flow.py blacklist_id_match --via-mock-bank
+docker compose exec -T -e DEBUG=false -e LOG_LEVEL=WARNING api \
+  python scripts/smoke_flow.py government_not_found --via-mock-bank
+docker compose exec -T -e DEBUG=false -e LOG_LEVEL=WARNING api \
+  python scripts/smoke_flow.py consent_declined --via-mock-bank
+```
+
+Every result prints `outcome`, `kid`, `signature_verified`, `delivery_attempts`
+and `client_redirect_url`, plus the independent mock-bank evidence. `--expect`
+accepts lowercase `verified|rejected|pending_manual_review|cancelled`; pending
+manual review has no signed decision, so `kid`/`signature_verified` are `null`
+and no delivery is attempted. The generated platform OpenAPI schema is checked
+in at `docs/openapi.json` and can be refreshed inside Compose with
+`docker compose exec -T api python scripts/export_openapi.py --output /app/docs/openapi.json`.
 
 ## Audit log
 
@@ -685,7 +776,10 @@ metadata is tenant-scoped, while encrypted bytes live under opaque
 `{bank_id}/{case_id}/{uuid}` storage keys outside the database. Step 9 adds the
 platform-managed fake datasets `mock_gov_records` and `mock_blacklist_entries`,
 plus tenant-scoped `external_scenario_overrides` and
-`scoring_configs.external_thresholds`.
+`scoring_configs.external_thresholds`. Step 11B's `mock_bank` SQLite database is
+a separate receiver-owned store on a separate Compose volume; it is neither a
+tenant-scoped platform table nor platform-managed reference data and contains
+no applicant PII or platform secrets.
 
 ## API errors
 
@@ -722,7 +816,13 @@ Step 11A adds internal signing/reason codes `CONSENT_DECLINED`,
 `SIGNATURE_FAILURE`, `SIGNATURE_FAILED_PERSISTENT`, `DECISION_NOT_AVAILABLE`,
 `CALLBACK_URL_MISSING` and `CALLBACK_UNSAFE`. `DECISION_NOT_AVAILABLE` is the
 bank-facing 404 for an unavailable, unsigned or expired decision; the rest stay
-in decisions, the outbox and audit metadata.
+in decisions, the outbox and audit metadata. Step 11B adds only receiver-side
+public codes (`MISSING_HEADER`, `INVALID_PAYLOAD`, `NON_CANONICAL_BODY`,
+`TIMESTAMP_OUT_OF_WINDOW`, `KID_MISMATCH`, `DECISION_ID_MISMATCH`,
+`NONCE_MISMATCH`, `INVALID_DELIVERY_ID`, `UNKNOWN_KID`, `SIGNATURE_INVALID`,
+`EXPIRED_DECISION`, `INVALID_TIMESTAMPS`, `UNREGISTERED_APPLICATION`,
+`DELIVERY_CONFLICT`, `JWKS_UNAVAILABLE`, `JWKS_MALFORMED`, `INJECTED_FAILURE`
+and `INVALID_SIGNATURE`); they never disclose body or header contents.
 
 ## Roadmap
 
@@ -737,8 +837,8 @@ in decisions, the outbox and audit metadata.
 8. Mock-only biometric stage (single selfie).
 9. Automated completeness, mock blacklist and mock government checks.
 10. Deterministic scoring and final decision engine.
-11. Signed decisions and bank delivery: **Step 11A (current)** — Ed25519
-   signatures, outbox, bank pull and client redirect; 11B — mock bank
-   service/docs.
+11. Signed decisions and bank delivery: **Step 11B (current)** — Ed25519
+   signatures, outbox, bank pull, untrusted client redirect and an independent
+   mock bank receiver.
 12. Manual review APIs and reviewer notifications.
 13. Admin/auditor APIs, seed script, retention job and final docs.

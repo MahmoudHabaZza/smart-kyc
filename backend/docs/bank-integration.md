@@ -224,9 +224,71 @@ if (Date.parse(payload.expires_at) <= Date.now()) throw new Error("expired");
 if (!verify(null, rawBody, key, b64url(signatureHeader))) throw new Error("bad signature");
 ```
 
-## Local mock receiver
+## Local mock receiver (Step 11B)
 
 `mock_bank` is a dev-only FastAPI service on port `9000` implementing this
 contract with its own SQLite store. It is useful for end-to-end smoke tests;
-it is not a production bank system and never holds platform secrets. See the
-README for setup and failure injection flags.
+it is not a production bank system and never holds platform secrets. It imports
+nothing from `app`, cannot sign payloads and receives only the public JWKS URL,
+so its acceptance is independent evidence that the platform's exported contract
+is complete.
+
+### Ownership and endpoints
+
+The service owns the `mock_bank_data` Compose volume and creates these tables
+idempotently (`scripts/setup_mock_bank.py` runs before Uvicorn):
+
+| Table | Contents |
+| --- | --- |
+| `applications` | Opaque `client_reference`, `application_id`, dev `failures_remaining`, attempt count. |
+| `webhook_attempts` | One row per delivery attempt with status code and non-sensitive detail. |
+| `decisions` | One row per `session_id`, keyed by the stable `delivery_id`, with canonical JSON and verified signature. |
+
+| Endpoint | Auth | Result |
+| --- | --- | --- |
+| `GET /health` | none | `status`, environment, counts and JWKS cache diagnostics. |
+| `POST /applications` | none | Register/re-register an opaque reference; `failures_remaining` only in development. |
+| `POST /webhook` | signed body | `200` accepted or duplicate; `400`/`401` for contract/signature failures. |
+| `GET /decisions` | none | Non-PII summaries, newest first. |
+| `GET /decisions/{session_id}` | none | One decision with `payload`, `signature`, `kid`, `signature_verified`, `delivery_attempts`. |
+
+An exact retry with the same delivery id returns `2xx` with `status: duplicate`
+and does not create a second decision. A different body with the same delivery
+id returns `400 DELIVERY_CONFLICT`. Missing headers are `400 MISSING_HEADER`
+rather than FastAPI's schema `422`. Invalid deliveries are never persisted.
+
+### Verification order
+
+1. Require all six `X-EKYC-*` headers and check `X-EKYC-Timestamp` within
+   `MOCK_BANK_TIMESTAMP_TOLERANCE` (default ±300 s).
+2. Decode the body as UTF-8 JSON, validate the exact field allow-list and
+   independently canonicalize it; require the canonical bytes to equal the raw
+   bytes byte-for-byte (`NON_CANONICAL_BODY` otherwise).
+3. Cross-check `kid`, `decision_id` and `nonce` against the payload, and require
+   a UUIDv5 `X-EKYC-Delivery-Id`.
+4. Resolve the kid from its own time-bounded JWKS cache; an unknown kid triggers
+   exactly one forced refetch before `UNKNOWN_KID` is returned. JWKS entries
+   must carry `status: active|retired`.
+5. Verify the unpadded base64url Ed25519 signature over the **raw body**.
+6. Check `expires_at` and internal timestamp consistency, then dedupe by
+   delivery id and persist only the PII-free payload and transport metadata.
+
+### Settings and failure injection
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| `ENVIRONMENT` | `development` | `failures_remaining` is refused outside development. |
+| `MOCK_BANK_PORT` | `9000` | Compose host port. |
+| `MOCK_BANK_DB_PATH` | `mock_bank.sqlite3` | Receiver-owned database. |
+| `MOCK_BANK_JWKS_URL` | `http://api:8000/.well-known/ekyc-keys` | Public keys only. |
+| `MOCK_BANK_JWKS_CACHE_SECONDS` | `300` | Cache TTL. |
+| `MOCK_BANK_TIMESTAMP_TOLERANCE` | `300` | Replay window seconds. |
+| `MOCK_BANK_VECTOR_PATH` | `tests/vectors/signing_vectors.json` | Shared frozen vectors. |
+
+`POST /applications` with `failures_remaining=N` makes the next N webhook
+attempts return `503 INJECTED_FAILURE` so the platform outbox must retry; the
+receiver still records each attempt. The smoke tool's `--webhook-down N` arms
+this automatically, while `--tamper-check` sends a shape-valid modified outcome
+with the original signature and proves `401 SIGNATURE_INVALID` leaves the
+stored outcome unchanged. PENDING_REVIEW pull responses have no signed payload,
+so no delivery reaches the receiver for `pending_manual_review`.

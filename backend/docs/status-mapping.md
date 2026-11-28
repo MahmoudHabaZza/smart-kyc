@@ -71,8 +71,9 @@ the scoring engine never rejects on a score. `enqueue_decision` now publishes
 statuses are idempotent no-ops and `DECISION_IN_PROGRESS` is covered by the
 watchdog. The decision engine itself emits only `VERIFIED` (signed by Step
 11A) or `PENDING_MANUAL_REVIEW` (unsigned). Step 9 hard rejects and retry-limit
-rejections also produce signed terminal decisions. Bank pull, callback delivery
-and the client redirect are implemented; manual-review APIs are not.
+rejections also produce signed terminal decisions. Bank pull, callback delivery,
+the untrusted client redirect and independent mock-bank verification are
+implemented; manual-review APIs are not.
 
 ### Biometric stages and retry counters (Step 8)
 
@@ -188,3 +189,12 @@ rows with a version-1 canonical Ed25519 payload and queues one delivery row;
 `PENDING_MANUAL_REVIEW` and `RESUBMISSION_REQUIRED` stay unsigned. The new
 `cancelled` label is persisted only for a signed pre-case consent decline with
 `case_id = NULL`.
+
+Delivery rows use `pending|processing|sent|failed|permanent_failure|expired`;
+only `sent` means the receiver accepted the signed webhook. The bank pull has
+three states: `PENDING` and `PENDING_REVIEW` expose only `state`/`session_id`,
+while `FINAL` alone adds `payload`, `signature`, `kid`, `algorithm`,
+`decision_id` and `status`. Client redirects use lowercase `verified`,
+`rejected`, `pending_review` and `cancelled` and are never a decision channel.
+The mock bank stores accepted decisions with `signature_verified = true` and a
+per-delivery `delivery_attempts` count; rejected webhooks are not stored.

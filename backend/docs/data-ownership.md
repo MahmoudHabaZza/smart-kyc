@@ -76,3 +76,21 @@ mock models must pass `assert_platform_managed_model` from
 `EXPECTED_TENANT_TABLES` in `tests/test_models.py`, and
 `tests/test_models.py::test_mock_prefixed_tables_must_be_platform_managed` fails
 if any table whose name starts with `mock_` is mapped as `TenantScoped`.
+
+### Independent mock bank store (Step 11B)
+
+`mock_bank` is a separate dev-only service that never imports `app` and never
+receives platform secrets. Its SQLite file lives in its own `mock_bank_data`
+Compose volume and is deliberately outside both categories above: it is
+receiver-owned, not a platform-managed table and not tenant-scoped. It contains
+three tables:
+
+| Table | Contents |
+| --- | --- |
+| `applications` | Opaque `client_reference`, generated application id, dev-only `failures_remaining`, attempt count. |
+| `webhook_attempts` | Delivery id, status code and non-sensitive detail for every attempt. |
+| `decisions` | One row per `session_id`, keyed by the stable UUIDv5 `delivery_id`, with the PII-free canonical payload, signature and verified kid. |
+
+No national ID, name, address, score, threshold, image, signing private key or
+platform database/Redis credential is written there. The receiver uses only the
+public `MOCK_BANK_JWKS_URL`, and the platform outbox never reads this database.

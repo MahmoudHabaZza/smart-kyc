@@ -1323,3 +1323,84 @@ each subject. The concrete evidence is these test names:
   `"test_bank_pull_states_have_no_payload_or_signature"` and
   `"test_client_responses_hide_internal_automated_terms_for_every_outcome"`.
 
+## Step 11B — Independent mock bank receiver
+
+- Commits (in order, none amending an earlier commit):
+  - `1c70334` `feat(step-11): add independent mock bank receiver`
+  - `a7f2510` `feat(step-11): extend smoke flow with signed delivery evidence`
+  - `c38da85` `test(step-11): cover mock bank verification and end-to-end delivery`
+  - `46798ec` `test(step-11): isolate callback setting from compose environment`
+  - `c67fd38` `fix(step-11): map manual review to the client redirect outcome`
+  - `8e2f42e` `fix(step-11): collect case decisions in smoke evidence`
+  - `88fdf02` `fix(step-11): keep the bank API client open for pull evidence`
+  - `docs(step-11): document the independent mock bank and export OpenAPI`
+    (this commit). The annotated tag `step-11-signed-delivery` is created only
+    after all local gates, Compose smokes and this docs commit pass. No remote
+    was added and nothing was pushed.
+- Scope: a separate dev-only FastAPI `mock_bank` service on Compose port `9000`
+  verifies the exported signed-webhook contract with its own SQLite database,
+  JWKS cache, Ed25519 verifier, schema setup script and failure injection. It
+  imports nothing from `app`, receives no platform secrets and cannot sign.
+  Compose now runs seven services (`api`, `worker`, `ai_worker`, `beat`,
+  `postgres`, `redis`, `mock_bank`) with a dedicated `mock_bank_data` volume.
+- New settings: `ENVIRONMENT`, `MOCK_BANK_PORT`, `MOCK_BANK_DB_PATH`,
+  `MOCK_BANK_JWKS_URL`, `MOCK_BANK_JWKS_CACHE_SECONDS`,
+  `MOCK_BANK_TIMESTAMP_TOLERANCE` and `MOCK_BANK_VECTOR_PATH`. Compose sets
+  `CALLBACK_ALLOW_PRIVATE_HOSTS: "true"` literally in development only because
+  `.env` keeps `false` for other deployments.
+- New receiver endpoints: `GET /health`, `POST /applications`,
+  `POST /webhook`, `GET /decisions` and `GET /decisions/{session_id}`. Tables
+  are `applications`, `webhook_attempts` and `decisions`; `decisions.session_id`
+  is unique and `delivery_id` is the stable UUIDv5 primary key. Invalid
+  deliveries return `400`/`401` and are never stored; exact duplicates return
+  `2xx` without a second record. `failures_remaining=N` injects N `503`
+  `INJECTED_FAILURE` responses only when `ENVIRONMENT=development`.
+- Contract checks: all six `X-EKYC-*` headers and ±300 s timestamp window are
+  validated before body parsing; the receiver independently canonicalizes the
+  parsed JSON and requires exact raw-byte equality; header/payload cross-checks
+  and UUIDv5 delivery id are enforced; an unknown kid triggers exactly one
+  forced JWKS refetch; the raw body is verified with Ed25519; expiry and
+  timestamp consistency are checked last. Frozen shared vectors in
+  `tests/vectors/signing_vectors.json` pass on both sides.
+- Smoke CLI additions: `--via-mock-bank`, `--tamper-check`, `--webhook-down N`
+  and lowercase `--expect verified|rejected|pending_manual_review|cancelled`.
+  Every result prints `outcome`, `kid`, `signature_verified`,
+  `delivery_attempts` and `client_redirect_url`; a tampered shape-valid body
+  with the original signature returns `401 SIGNATURE_INVALID` and leaves the
+  stored outcome unchanged. `pending_manual_review` has no signed decision, so
+  it prints null `kid`/`signature_verified`, zero delivery attempts and a
+  `PENDING_REVIEW` pull with no payload or signature.
+- Decisions not in the prompt:
+  - The receiver uses its own SQLite file and its own JWKS HTTP cache rather
+    than any platform repository, DB session or signing key material.
+  - Verification reports stable public error codes without echoing bodies,
+    headers or secrets; missing headers are `400 MISSING_HEADER` instead of a
+    FastAPI schema `422`.
+  - `scripts/setup_mock_bank.py` creates the schema idempotently before Uvicorn,
+    and the service also initializes it on first use so a fresh volume works.
+  - `backend/docs/openapi.json` is a checked-in generated artifact refreshed by
+    `scripts/export_openapi.py`; it does not replace the authoritative prose
+    contract in `docs/bank-integration.md`.
+  - The two test-key-ring entries remain synthetic; no real private key was
+    committed. Reviewer/admin APIs and real providers remain out of scope.
+- Local gates (host): `uv run ruff check app mock_bank scripts tests` → all
+  checks passed; `uv run ruff format --check app mock_bank scripts tests` → all
+  files formatted; `uv run pytest -q` → **524 passed, 1 warning**;
+  `uv run mypy app mock_bank` → `Success: no issues found in 136 source files`.
+  `uv run mypy app scripts tests` still has pre-existing test-only errors, so
+  the supported gate is `app mock_bank`.
+- Evidence tests (quoted verbatim from `tests/test_step11b_mock_bank.py`):
+  `"test_mock_bank_verifies_shared_signing_vectors"`,
+  `"test_mock_bank_rejects_non_canonical_and_tampered_bytes"`,
+  `"test_mock_bank_enforces_timestamp_window_and_expiry"`,
+  `"test_mock_bank_refetches_jwks_once_for_a_rotated_kid"`,
+  `"test_missing_headers_return_a_contract_error"`,
+  `"test_webhook_is_idempotent_and_delivery_id_conflicts_are_rejected"`,
+  `"test_application_registration_is_idempotent_and_exposes_no_secrets"`,
+  `"test_dev_failure_injection_is_refused_outside_development"`,
+  `"test_mock_bank_retries_injected_outages_then_accepts"`,
+  `"test_e2e_consent_decline_is_delivered_and_verified_by_the_mock_bank"` and
+  `"test_e2e_signed_webhook_and_tenant_scoped_pull_agree"`.
+- Open TODOs: reviewer/manual-decision APIs, admin/auditor APIs, real AI and
+  external providers.
+
