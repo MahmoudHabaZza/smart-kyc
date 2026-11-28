@@ -367,6 +367,11 @@ def test_storage_master_key_is_distinct_from_other_secrets(
             '{"sk-deployment-1":"tOpDaJxQWmVTefOgxBzcjNjWgI6LPIHhzimSlr1ED_U"}',
             "example",
         ),
+        (
+            "SIGNING_KEYS",
+            '{"sk-deployment-1":"qeyqW2nloyR5lYLANhT-rkz5EMYTdqGuUgUB47feeyY"}',
+            "example",
+        ),
         ("SIGNING_ACTIVE_KID", "sk-unknown", "signing_active_kid"),
     ],
 )

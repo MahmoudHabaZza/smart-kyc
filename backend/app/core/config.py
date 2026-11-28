@@ -28,6 +28,7 @@ _EXAMPLE_SIGNING_PRIVATE_KEYS = frozenset(
     {
         "tOpDaJxQWmVTefOgxBzcjNjWgI6LPIHhzimSlr1ED_U",
         "6mO_Ll54Ih22ULaLtNfdM_bAPnqWsR8S5x40Cz-s6LI",
+        "qeyqW2nloyR5lYLANhT-rkz5EMYTdqGuUgUB47feeyY",
     }
 )
 
