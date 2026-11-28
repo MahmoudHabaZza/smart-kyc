@@ -7,6 +7,7 @@ from celery.signals import worker_ready
 
 from app.ai.registry import warm_up_providers
 from app.core.config import get_settings
+from app.db import models as _models  # noqa: F401  # registers every ORM table for workers
 
 settings = get_settings()
 
@@ -31,6 +32,9 @@ celery_app.conf.update(
     task_routes={
         "app.workers.tasks.run_id_verification": {"queue": "ai"},
         "app.workers.tasks.run_biometric_verification": {"queue": "ai"},
+        # Step 9 external calls are I/O-bound, not model inference: they stay
+        # on the default worker queue and scale independently of the AI queue.
+        "app.workers.tasks.run_automated_verification": {"queue": "default"},
     },
     task_soft_time_limit=settings.ai_task_soft_time_limit_seconds,
     task_time_limit=settings.ai_task_time_limit_seconds,

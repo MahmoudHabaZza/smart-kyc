@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.context import MockContext, reset_mock_context, set_mock_context
@@ -27,8 +28,10 @@ from app.core.enums import (
 )
 from app.core.errors import AppError, ErrorCode
 from app.core.logging import get_logger
+from app.db.transaction import queue_after_commit
+from app.external.results import AnyExternalResult
 from app.modules.audit.service import record
-from app.modules.cases.models import CaseStatus, ResubmissionGroup, VerificationCase
+from app.modules.cases.models import CaseStatus, ResubmissionGroup, StageResult, VerificationCase
 from app.modules.cases.service import (
     attempts_for,
     case_tenant_scope,
@@ -51,6 +54,14 @@ _BIOMETRIC_STAGE_TYPES = frozenset(
         StageType.LIVENESS,
         StageType.FACE_MATCH,
         StageType.BIOMETRIC_RESULT,
+    }
+)
+_AUTOMATED_STAGE_TYPES = frozenset(
+    {
+        StageType.COMPLETENESS_CHECK,
+        StageType.BLACKLIST_SCREENING,
+        StageType.GOVERNMENT_CHECK,
+        StageType.AUTOMATED_CHECKS_RESULT,
     }
 )
 
@@ -89,6 +100,22 @@ _STAGE_AUDIT_ACTIONS: dict[StageType, tuple[AuditAction, AuditAction]] = {
         AuditAction.BIOMETRIC_RESULT_PASSED,
         AuditAction.BIOMETRIC_RESULT_FAILED,
     ),
+    StageType.COMPLETENESS_CHECK: (
+        AuditAction.COMPLETENESS_PASSED,
+        AuditAction.COMPLETENESS_INCOMPLETE,
+    ),
+    StageType.BLACKLIST_SCREENING: (
+        AuditAction.BLACKLIST_SCREENED_CLEAR,
+        AuditAction.BLACKLIST_UNAVAILABLE,
+    ),
+    StageType.GOVERNMENT_CHECK: (
+        AuditAction.GOVERNMENT_CHECK_PASSED,
+        AuditAction.GOVERNMENT_VERIFICATION_FAILED,
+    ),
+    StageType.AUTOMATED_CHECKS_RESULT: (
+        AuditAction.AUTOMATED_CHECKS_PASSED,
+        AuditAction.AUTOMATED_VERIFICATION_MANUAL_REVIEW,
+    ),
 }
 
 
@@ -120,7 +147,7 @@ class StageOutcome:
     """Result of one stage plus the state-machine action it requests."""
 
     kind: StageOutcomeKind
-    result: AiResult
+    result: AiResult | AnyExternalResult
     error_codes: tuple[str, ...] = ()
     reason_code: str | None = None
     # A stage may own its retry counter (data comparison does) and opt out of
@@ -164,6 +191,8 @@ class Stage:
     # Step 8 stages own ``biometric_*`` progress fields and the BIOMETRIC
     # resubmission group; ID stages keep their existing behaviour.
     biometric_stage: bool = False
+    # Step 9 stages own ``automated_*`` progress fields and emit named events.
+    automated_stage: bool = False
 
 
 @dataclass(frozen=True)
@@ -184,10 +213,34 @@ def _expected_fields(case: VerificationCase) -> Mapping[str, str]:
     }
 
 
-def _json_indicators(result: AiResult) -> dict[str, Any]:
+def _json_indicators(result: AiResult | AnyExternalResult) -> dict[str, Any]:
     """Return JSON-safe indicator values for ``stage_results.indicators``."""
     payload = result.model_dump(mode="json").get("indicators")
     return payload if isinstance(payload, dict) else {}
+
+
+def _result_status(result: AiResult | AnyExternalResult) -> AIStatus:
+    """Map any service result onto the shared telemetry status."""
+    if isinstance(result, AiResult):
+        return result.status
+    status = getattr(result, "status", None)
+    if isinstance(status, AIStatus):
+        return status
+    value = getattr(status, "value", status)
+    if value in {"found", "clear"}:
+        return AIStatus.PASS
+    if value == "match":
+        return AIStatus.FAIL
+    if value in {"not_found", "mismatch"}:
+        return AIStatus.REVIEW
+    return AIStatus.ERROR
+
+
+def _result_score(outcome: StageOutcome) -> float:
+    """A bounded placeholder score; Step 10 owns the real weighted engine."""
+    if isinstance(outcome.result, AiResult):
+        return outcome.result.score
+    return 1.0 if outcome.kind is StageOutcomeKind.PASSED else 0.0
 
 
 async def _transition(
@@ -218,6 +271,7 @@ async def _write_fail_safe(
     error_code: str,
     audit_action: AuditAction = AuditAction.AI_STAGE_FAILED,
     biometric: bool = False,
+    automated: bool = False,
 ) -> CaseStatus:
     """Persist an ERROR stage result and move the case to manual review."""
     resolved_component = component or AIComponent.IMAGE_QUALITY
@@ -263,7 +317,10 @@ async def _write_fail_safe(
     )
     # Audit and stage-result writes have flushed already; changing progress now
     # keeps the optimistic-lock bump in the status transition below.
-    if biometric:
+    if automated:
+        case.automated_current_stage = stage.value
+        case.automated_failure_codes = [AI_PROCESSING_FAILURE]
+    elif biometric:
         case.biometric_current_stage = stage.value
         case.biometric_failure_codes = [AI_PROCESSING_FAILURE]
     else:
@@ -327,6 +384,22 @@ class PipelineRunner:
 
                 retry_stage = stage.retry_stage or RetryStage.FILE_UPLOAD
                 attempt_number = await attempts_for(session, case, retry_stage) + 1
+                if stage.automated_stage:
+                    # Idempotent safe redelivery: an already PASSED automated
+                    # stage for this attempt is not called a second time. This
+                    # never skips a non-passing stage or advances the case on
+                    # its own; ``status_guard`` still handles stale deliveries.
+                    already_passed = await session.scalar(
+                        select(StageResult.id).where(
+                            StageResult.case_id == case_id,
+                            StageResult.stage == stage.name,
+                            StageResult.attempt_number == attempt_number,
+                            StageResult.status == AIStatus.PASS,
+                        )
+                    )
+                    if already_passed is not None:
+                        await self._audit_noop(session, case, bank_id, "stage_already_passed")
+                        continue
                 scenario = await get_override(
                     session,
                     bank_id=bank_id,
@@ -415,7 +488,8 @@ class PipelineRunner:
                     state=state,
                 )
             )
-            if stage.component is not None and outcome.result.component is not stage.component:
+            result_component = getattr(outcome.result, "component", None)
+            if stage.component is not None and result_component is not stage.component:
                 msg = "Stage result component does not match the registered stage."
                 raise ValueError(msg)
         except InfrastructureError as exc:
@@ -444,6 +518,10 @@ class PipelineRunner:
             )
 
         indicators = _json_indicators(outcome.result)
+        # Stage functions may attach PII-free counters/types for telemetry.
+        telemetry = state.pop("telemetry", None)
+        if isinstance(telemetry, dict):
+            indicators.update(telemetry)
         indicators["outcome.kind"] = outcome.kind.value
         if outcome.reason_code is not None:
             indicators["outcome.reason_code"] = outcome.reason_code
@@ -453,8 +531,8 @@ class PipelineRunner:
             session,
             case,
             stage.name,
-            score=outcome.result.score,
-            status=outcome.result.status,
+            score=_result_score(outcome),
+            status=_result_status(outcome.result),
             indicators=indicators,
             provider_name=outcome.result.provider_name,
             provider_version=outcome.result.provider_version,
@@ -514,7 +592,7 @@ class PipelineRunner:
             outcome=outcome,
         )
 
-        named_events = stage.id_stage or stage.biometric_stage
+        named_events = stage.id_stage or stage.biometric_stage or stage.automated_stage
         if named_events:
             pass_action, fail_action = _STAGE_AUDIT_ACTIONS[stage.name]
             await self._audit_case(
@@ -530,7 +608,10 @@ class PipelineRunner:
 
         # Every audit append flushes. Writing progress last keeps the status
         # transition as the single optimistic-lock version bump for this stage.
-        if stage.biometric_stage:
+        if stage.automated_stage:
+            case.automated_current_stage = stage.name.value
+            case.automated_failure_codes = failure_codes
+        elif stage.biometric_stage:
             case.biometric_current_stage = stage.name.value
             case.biometric_failure_codes = failure_codes
         else:
@@ -555,7 +636,13 @@ class PipelineRunner:
             CaseStatus.PENDING_MANUAL_REVIEW,
             CaseStatus.REJECTED,
         }:
-            if stage.biometric_stage:
+            if stage.automated_stage:
+                routing_action = (
+                    AuditAction.AUTOMATED_VERIFICATION_REJECTED
+                    if final_status is CaseStatus.REJECTED
+                    else AuditAction.AUTOMATED_VERIFICATION_MANUAL_REVIEW
+                )
+            elif stage.biometric_stage:
                 routing_action = (
                     AuditAction.BIOMETRIC_VERIFICATION_RESUBMISSION_REQUIRED
                     if final_status is CaseStatus.RESUBMISSION_REQUIRED
@@ -601,7 +688,14 @@ class PipelineRunner:
                 failure_codes=failure_codes,
                 mismatched_fields=mismatched_fields,
             )
-            enqueue_automated_verification(case.id)
+            # Step 9 owns the hand-off: move to the automated progress status
+            # in the same transaction, then dispatch only after it commits.
+            final_status = await _transition(
+                session, case, CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS
+            )
+            case.automated_current_stage = StageType.COMPLETENESS_CHECK.value
+            await session.flush()
+            queue_after_commit(session, lambda: enqueue_automated_verification(case.id, bank_id))
             await self._audit_case(
                 session,
                 action=AuditAction.BIOMETRIC_AUTOMATED_HANDOFF,
@@ -665,6 +759,7 @@ class PipelineRunner:
                 attempt_number=attempt_number,
                 error_code="STAGE_CRASH",
                 biometric=stage.biometric_stage,
+                automated=stage.automated_stage,
             )
         except Exception as exc:
             await session.rollback()
@@ -772,4 +867,5 @@ async def apply_infrastructure_fail_safe(
             attempt_number=attempt_number,
             error_code=AI_PROCESSING_FAILURE,
             biometric=failure.stage in _BIOMETRIC_STAGE_TYPES,
+            automated=failure.stage in _AUTOMATED_STAGE_TYPES,
         )

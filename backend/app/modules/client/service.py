@@ -554,6 +554,15 @@ def current_step(status: SessionStatus, case_status: CaseStatus | None = None) -
             CaseStatus.BIOMETRIC_VERIFICATION_PASSED,
         }:
             return "biometric_verification_in_progress"
+        if case_status in {
+            CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS,
+            CaseStatus.AUTOMATED_CHECKS_PASSED,
+            CaseStatus.PENDING_MANUAL_REVIEW,
+            CaseStatus.REJECTED,
+        }:
+            # Deliberately generic: step names, screening outcomes and reason
+            # codes stay server-side for automated verification.
+            return "verification_in_progress"
     mapping: dict[SessionStatus, str] = {
         SessionStatus.INITIATED: "consent",
         SessionStatus.CONSUMED: "consent",

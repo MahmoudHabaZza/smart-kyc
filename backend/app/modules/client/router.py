@@ -115,6 +115,10 @@ class SessionStatusResponse(BaseModel):
     biometric_current_stage: str | None = None
     biometric_failure_codes: list[str] = Field(default_factory=list)
     biometric_attempts_remaining: dict[str, int] = Field(default_factory=dict)
+    # Step 9 exposes only the current stage name. Screening statuses, reason
+    # codes, list/match types and personal data must never appear here.
+    automated_current_stage: str | None = None
+    verification_outcome: Literal["NONE", "VERIFICATION_REJECTED", "PENDING_REVIEW"] = "NONE"
     total_selfie_uploads: int = 0
     required_action: RequiredAction = "NONE"
     total_uploads_remaining: int = 0
@@ -283,6 +287,19 @@ def _required_action(
     return "NONE"
 
 
+def _verification_outcome(
+    case: VerificationCase | None,
+) -> Literal["NONE", "VERIFICATION_REJECTED", "PENDING_REVIEW"]:
+    """Collapse every terminal outcome to one of two generic client messages."""
+    if case is None:
+        return "NONE"
+    if case.status is CaseStatus.REJECTED:
+        return "VERIFICATION_REJECTED"
+    if case.status is CaseStatus.PENDING_MANUAL_REVIEW:
+        return "PENDING_REVIEW"
+    return "NONE"
+
+
 @bank_router.post(
     "/sessions", response_model=CreateSessionResponse, summary="Start a verification session"
 )
@@ -443,6 +460,8 @@ async def get_session_status(
         biometric_current_stage=case.biometric_current_stage if case is not None else None,
         biometric_failure_codes=biometric_failure_codes,
         biometric_attempts_remaining=biometric_remaining,
+        automated_current_stage=case.automated_current_stage if case is not None else None,
+        verification_outcome=_verification_outcome(case),
         total_selfie_uploads=selfie_upload_count,
         required_action=_required_action(case, failure_codes, biometric_failure_codes),
         total_uploads_remaining=max(0, settings.max_total_id_uploads - upload_count),

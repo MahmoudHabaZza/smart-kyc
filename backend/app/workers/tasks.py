@@ -11,8 +11,9 @@ from __future__ import annotations
 import asyncio
 import uuid
 from asyncio import AbstractEventLoop
+from collections.abc import Coroutine
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, TypeVar
 from weakref import WeakKeyDictionary
 
 from sqlalchemy import select
@@ -29,6 +30,7 @@ from app.modules.cases.service import case_tenant_scope, transition_case_status
 from app.modules.sessions.service import expire_stale_sessions
 from app.storage.cleanup import delete_orphaned_files
 from app.storage.deps import get_document_store
+from app.workers.automated_stages import AUTOMATED_VERIFICATION_STAGES
 from app.workers.biometric_stages import BIOMETRIC_VERIFICATION_STAGES
 from app.workers.celery import celery_app
 from app.workers.id_stages import ID_VERIFICATION_STAGES
@@ -38,6 +40,21 @@ from app.workers.pipeline import (
     PipelineRunner,
     apply_infrastructure_fail_safe,
 )
+
+# The async engine owns a loop-bound asyncpg pool. Reusing one loop for every
+# Celery task in a worker process keeps later tasks from inheriting connections
+# created on a loop that ``asyncio.run`` has already closed (notably Windows).
+_worker_loop: AbstractEventLoop | None = None
+_T = TypeVar("_T")
+
+
+def _run_async(coro: Coroutine[Any, Any, _T]) -> _T:
+    """Run a task coroutine on the worker's reusable event loop."""
+    global _worker_loop
+    if _worker_loop is None or _worker_loop.is_closed():
+        _worker_loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(_worker_loop)
+    return _worker_loop.run_until_complete(coro)
 
 
 @celery_app.task(name="app.workers.tasks.add")
@@ -62,7 +79,7 @@ async def _process_case(bank_id: uuid.UUID, case_id: uuid.UUID) -> str:
 @celery_app.task(name="app.workers.tasks.process_case")
 def process_case(bank_id: str, case_id: str) -> str:
     """Tenant-safe template: identifiers travel with the task payload."""
-    return asyncio.run(_process_case(uuid.UUID(bank_id), uuid.UUID(case_id)))
+    return _run_async(_process_case(uuid.UUID(bank_id), uuid.UUID(case_id)))
 
 
 async def _run_id_verification(
@@ -119,21 +136,21 @@ def run_id_verification(  # Celery bind parameter
     parsed_bank = uuid.UUID(bank_id)
     parsed_case = uuid.UUID(case_id)
     try:
-        return asyncio.run(_run_id_verification(parsed_bank, parsed_case, start_stage))
+        return _run_async(_run_id_verification(parsed_bank, parsed_case, start_stage))
     except InfrastructureError as exc:
         max_retries = int(self.max_retries or 0)
         if int(self.request.retries) < max_retries:
             countdown = min(2 ** int(self.request.retries), 30)
             raise self.retry(exc=exc, countdown=countdown) from exc
-        return asyncio.run(_finalize_infrastructure_failure(parsed_bank, parsed_case, exc))
+        return _run_async(_finalize_infrastructure_failure(parsed_bank, parsed_case, exc))
 
 
-_biometric_run_locks: WeakKeyDictionary[
+_case_run_locks: WeakKeyDictionary[
     AbstractEventLoop, dict[tuple[uuid.UUID, uuid.UUID], asyncio.Lock]
 ] = WeakKeyDictionary()
 
 
-def _biometric_run_lock(bank_id: uuid.UUID, case_id: uuid.UUID) -> asyncio.Lock:
+def _case_run_lock(bank_id: uuid.UUID, case_id: uuid.UUID) -> asyncio.Lock:
     """Serialise duplicate in-process deliveries for the same case.
 
     PostgreSQL row locks serialise workers sharing a database. This loop-scoped
@@ -141,10 +158,10 @@ def _biometric_run_lock(bank_id: uuid.UUID, case_id: uuid.UUID) -> asyncio.Lock:
     SQLite-backed tests faithful to that single-writer behaviour.
     """
     loop = asyncio.get_running_loop()
-    locks = _biometric_run_locks.get(loop)
+    locks = _case_run_locks.get(loop)
     if locks is None:
         locks = {}
-        _biometric_run_locks[loop] = locks
+        _case_run_locks[loop] = locks
     key = (bank_id, case_id)
     lock = locks.get(key)
     if lock is None:
@@ -155,7 +172,7 @@ def _biometric_run_lock(bank_id: uuid.UUID, case_id: uuid.UUID) -> asyncio.Lock:
 
 async def _run_biometric_verification(bank_id: uuid.UUID, case_id: uuid.UUID) -> str:
     """Execute the registered biometric stages inside one transaction."""
-    async with _biometric_run_lock(bank_id, case_id), SessionFactory() as session:
+    async with _case_run_lock(bank_id, case_id), SessionFactory() as session:
         runner = PipelineRunner(BIOMETRIC_VERIFICATION_STAGES, store=get_document_store())
         summary = await runner.run(session, bank_id=bank_id, case_id=case_id)
         # Commit while the tenant context is still active so new
@@ -179,13 +196,64 @@ def run_biometric_verification(  # Celery bind parameter
     parsed_bank = uuid.UUID(bank_id)
     parsed_case = uuid.UUID(case_id)
     try:
-        return asyncio.run(_run_biometric_verification(parsed_bank, parsed_case))
+        return _run_async(_run_biometric_verification(parsed_bank, parsed_case))
     except InfrastructureError as exc:
         max_retries = int(self.max_retries or 0)
         if int(self.request.retries) < max_retries:
             countdown = min(2 ** int(self.request.retries), 30)
             raise self.retry(exc=exc, countdown=countdown) from exc
-        return asyncio.run(_finalize_infrastructure_failure(parsed_bank, parsed_case, exc))
+        return _run_async(_finalize_infrastructure_failure(parsed_bank, parsed_case, exc))
+
+
+async def _run_automated_verification(bank_id: uuid.UUID, case_id: uuid.UUID) -> str:
+    """Execute completeness, blacklist and government checks in one transaction."""
+    async with _case_run_lock(bank_id, case_id), SessionFactory() as session:
+        async with case_tenant_scope(session, bank_id, case_id) as case:
+            if case.status is CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS:
+                await record(
+                    session,
+                    action=AuditAction.AUTOMATED_VERIFICATION_STARTED.value,
+                    target_type="verification_case",
+                    target_id=case.id,
+                    bank_id=bank_id,
+                    actor_type=AuditActorType.SYSTEM,
+                    metadata={"stage": StageType.COMPLETENESS_CHECK.value},
+                )
+        runner = PipelineRunner(AUTOMATED_VERIFICATION_STAGES)
+        summary = await runner.run(session, bank_id=bank_id, case_id=case_id)
+        with tenant_scope(bank_id):
+            await session.commit()
+        return summary.final_status.value
+
+
+@celery_app.task(
+    name="app.workers.tasks.run_automated_verification",
+    bind=True,
+    acks_late=True,
+    reject_on_worker_lost=True,
+    max_retries=2,
+)
+def run_automated_verification(  # Celery bind parameter
+    self: Any, bank_id: str, case_id: str
+) -> str:
+    """Run Step 9 checks on the I/O ``default`` queue with the shared fail-safe."""
+    parsed_bank = uuid.UUID(bank_id)
+    parsed_case = uuid.UUID(case_id)
+    try:
+        return _run_async(_run_automated_verification(parsed_bank, parsed_case))
+    except InfrastructureError as exc:
+        max_retries = int(self.max_retries or 0)
+        if int(self.request.retries) < max_retries:
+            countdown = min(2 ** int(self.request.retries), 30)
+            raise self.retry(exc=exc, countdown=countdown) from exc
+        return _run_async(_finalize_infrastructure_failure(parsed_bank, parsed_case, exc))
+
+
+def dispatch_automated_verification(bank_id: uuid.UUID, case_id: uuid.UUID) -> None:
+    """Watchdog recovery path for a lost automated-check dispatch."""
+    from app.workers.hooks import enqueue_automated_verification
+
+    enqueue_automated_verification(case_id, bank_id)
 
 
 _REDISPATCHABLE_STATUSES = frozenset(
@@ -259,13 +327,17 @@ async def _redispatch_stuck_cases() -> int:
                     )
 
                     is_biometric = case.status is CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS
+                    is_automated = case.status is CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS
 
                     def dispatch_now(
                         q_bank: uuid.UUID = bank_id,
                         q_case: uuid.UUID = case_id,
                         q_biometric: bool = is_biometric,
+                        q_automated: bool = is_automated,
                     ) -> None:
-                        if q_biometric:
+                        if q_automated:
+                            dispatch_automated_verification(q_bank, q_case)
+                        elif q_biometric:
                             biometric_upload.dispatch_biometric_verification(q_bank, q_case)
                         else:
                             dispatch_id_verification(q_bank, q_case)
@@ -280,7 +352,7 @@ async def _redispatch_stuck_cases() -> int:
 @celery_app.task(name="app.workers.tasks.redispatch_stuck_cases")
 def redispatch_stuck_cases() -> int:
     """Periodic beat task backing recovery of lost pipeline dispatches."""
-    return asyncio.run(_redispatch_stuck_cases())
+    return _run_async(_redispatch_stuck_cases())
 
 
 async def _expire_sessions() -> int:
@@ -294,7 +366,7 @@ async def _expire_sessions() -> int:
 @celery_app.task(name="app.workers.tasks.expire_stale_sessions")
 def expire_stale_sessions_task() -> int:
     """Periodic beat task backing lazy, per-request session expiry."""
-    return asyncio.run(_expire_sessions())
+    return _run_async(_expire_sessions())
 
 
 async def _cleanup_orphan_documents() -> int:
@@ -314,4 +386,4 @@ async def _cleanup_orphan_documents() -> int:
 @celery_app.task(name="app.workers.tasks.cleanup_orphan_documents")
 def cleanup_orphan_documents_task() -> int:
     """Periodic beat task for orphaned encrypted files."""
-    return asyncio.run(_cleanup_orphan_documents())
+    return _run_async(_cleanup_orphan_documents())

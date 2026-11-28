@@ -10,6 +10,7 @@ metadata, progress fields or logs.
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -70,6 +71,7 @@ _QUALITY_ERROR_CODES: dict[str, ErrorCode] = {
     "document_completeness": ErrorCode.DOCUMENT_INCOMPLETE,
 }
 _PORTRAIT_OPERATION = "extract_id_portrait"
+log = logging.getLogger(__name__)
 
 
 async def _thresholds(context: StageContext) -> dict[str, float]:
@@ -341,6 +343,9 @@ async def _store_portrait(context: StageContext, result: PortraitExtractionResul
         raise InfrastructureError("portrait result has no crop")
 
     previous = await _active_document(context, kind=DocumentKind.ID_PORTRAIT)
+    # A failed flush expires the ORM instance; keep the identifier before the
+    # try block so the exception log cannot trigger a second database query.
+    case_id = str(context.case.id)
     stored_key: str | None = None
     try:
         written = await context.store.write(context.case.bank_id, context.case.id, payload)
@@ -354,6 +359,11 @@ async def _store_portrait(context: StageContext, result: PortraitExtractionResul
             storage_key=written.storage_key,
             key_version=written.key_version,
             content_type="image/jpeg",
+            # The mock crop is a fixed JPEG payload with no reported pixel
+            # dimensions; set the NOT NULL columns explicitly because the
+            # migrated PostgreSQL table has no server default for them.
+            width=0,
+            height=0,
             size_bytes=len(payload),
             checksum_sha256=hashlib.sha256(payload).hexdigest(),
             status=DocumentStatus.ACTIVE,
@@ -365,6 +375,10 @@ async def _store_portrait(context: StageContext, result: PortraitExtractionResul
             previous.status = DocumentStatus.SUPERSEDED
             await context.session.flush()
     except Exception as exc:
+        log.exception(
+            "id.portrait_persist_failed",
+            extra={"case_id": case_id, "stage": StageType.PORTRAIT_EXTRACTION.value},
+        )
         if stored_key is not None:
             await context.store.delete(stored_key)
         raise InfrastructureError("portrait could not be persisted") from exc
