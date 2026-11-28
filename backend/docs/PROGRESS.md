@@ -583,12 +583,12 @@ virtual environment.
     `b3f8d5a1c7e2`, `d7e9b4c1a3f6`, `e4b7c1a9d3f2`.
   - Verification note: `alembic heads` was checked and the full test suite
     passed; no full PostgreSQL upgrade/downgrade cycle was run for Step 8.
-- Tests after Step 8: **382 passed** with `pytest -q`; the Step 8 client,
-  biometric and file-validation subset is **60 passed**.
+- Tests after Step 8 (including Step 8.1): **383 passed** with `pytest -q`; the
+  Step 8 client, biometric, threshold and file-validation subset is **69 passed**.
 - Quality gates: `ruff check .` passed, `ruff format --check .` passed
   (148 files), `mypy app` passed (103 source files).
 - Test coverage:
-  - `tests/test_step8_biometric.py` (19 tests) covers the ordered mock stages,
+  - `tests/test_step8_biometric.py` (20 tests) covers the ordered mock stages,
     every quality/liveness/face-match branch, provider ERROR/timeout, shared
     retry exhaustion, full restart on a new selfie, bank-scoped duplicate hash,
     total-upload cap, per-bank thresholds, invalid threshold fail-loud,
@@ -638,13 +638,15 @@ virtual environment.
   `face_match_match_min=0.80` and `face_match_ambiguous_min=0.60`. Unknown
   keys, non-numeric/out-of-range values, `suspicious_max >= pass_min` and
   `ambiguous_min >= match_min` raise `500 BIOMETRIC_THRESHOLDS_INVALID`.
-- Routing: definite low/suspicious results request a new selfie
-  (`RESUBMISSION_REQUIRED`, group `biometric`); REVIEW/borderline/ambiguous
-  results go to `PENDING_MANUAL_REVIEW`; exhausted retry stages reject directly
-  with an unsigned `Decision`; provider `ERROR`/timeout at any stage goes to
-  `PENDING_MANUAL_REVIEW` with `AI_PROCESSING_FAILURE`, never PASS. A clean run
-  ends at `BIOMETRIC_VERIFICATION_PASSED`; no scoring, government registry,
-  blacklist check or final automated decision runs in this step.
+- Routing: clearly suspicious liveness (score <= `liveness_suspicious_max`) and
+  ambiguous face match go to `PENDING_MANUAL_REVIEW`; borderline liveness
+  (`LIVENESS_UNCERTAIN`), low face similarity (`FACE_MISMATCH`), no detected
+  face and indicator-level selfie-quality failures request a new selfie
+  (`RESUBMISSION_REQUIRED`, group `biometric`). Exhausted retry stages reject
+  directly with an unsigned `Decision`; provider `ERROR`/timeout at any stage
+  goes to `PENDING_MANUAL_REVIEW` with `AI_PROCESSING_FAILURE`, never PASS. A
+  clean run ends at `BIOMETRIC_VERIFICATION_PASSED`; no scoring, government
+  registry, blacklist check or final automated decision runs in this step.
 - Settings: `selfie_max_upload_bytes` (8 MB), `selfie_min_width`/
   `selfie_min_height` (300), `selfie_max_width`/`selfie_max_height` (8000),
   `selfie_max_pixels` (40,000,000), `selfie_max_aspect_ratio` (4.0),
@@ -652,11 +654,11 @@ virtual environment.
   `selfie_upload_max_requests` (20), `selfie_upload_window_seconds` (300) and
   `max_total_selfie_uploads` (6).
 - Error codes: `BIOMETRIC_NOT_ALLOWED`, `ID_VERIFICATION_REQUIRED`,
-  `BIOMETRIC_THRESHOLDS_INVALID`, `SELFIE_FACE_NOT_PRESENT`,
-  `SELFIE_FACE_NOT_VISIBLE`, `SELFIE_LOW_RESOLUTION`, `SELFIE_POOR_LIGHTING`,
-  `SELFIE_BLURRY`, `SELFIE_FACE_NOT_CENTERED`, `SELFIE_QUALITY_INSUFFICIENT`,
-  `LIVENESS_SUSPICIOUS`, `LIVENESS_BORDERLINE`, `FACE_NOT_DETECTED`,
-  `FACE_MATCH_LOW` and `FACE_MATCH_AMBIGUOUS`; reused `INVALID_FILE`,
+  `BIOMETRIC_THRESHOLDS_INVALID`, `SELFIE_NO_FACE`, `SELFIE_FACE_NOT_VISIBLE`,
+  `SELFIE_LOW_RESOLUTION`, `SELFIE_TOO_DARK`, `SELFIE_BLURRY`,
+  `SELFIE_FACE_OFF_CENTER`, `SELFIE_QUALITY_INSUFFICIENT`, `LIVENESS_SUSPECTED`,
+  `LIVENESS_UNCERTAIN`, `FACE_NOT_DETECTED`, `FACE_MISMATCH` and
+  `FACE_MATCH_AMBIGUOUS`; reused `INVALID_FILE`,
   `RATE_LIMITED`, `RETRY_LIMIT_EXCEEDED`, `TOTAL_UPLOAD_LIMIT_EXCEEDED` and
   `AI_PROCESSING_FAILURE`. Capture guidance codes are
   `CAPTURE_ONE_CLEAR_FACE_SELFIE`, `LOOK_STRAIGHT_AT_CAMERA`,
@@ -731,7 +733,7 @@ virtual environment.
     `selfie_upload`.
   - `SELFIE_QUALITY_KEYS` uses `position_min` for `face_position` and
     `presence_min` for `face_presence`, mapping to
-    `SELFIE_FACE_NOT_CENTERED`/`SELFIE_FACE_NOT_PRESENT`.
+    `SELFIE_FACE_OFF_CENTER`/`SELFIE_NO_FACE`.
   - `duplicate_selfie_hash` compares other cases in the same bank only and
     `selfie_equals_id_image` compares active `ID_FRONT`/`ID_PORTRAIT`
     checksums; both are flag-only and never reject or auto-pass.
@@ -773,3 +775,38 @@ virtual environment.
   delivery, and the later scoring/government/blacklist/final-decision engine
   remain out of scope for this mock-only step. A full PostgreSQL migration
   cycle for `e4b7c1a9d3f2` was not performed here.
+
+### Step 8.1 — Housekeeping: align stage outcomes with the team decisions
+
+- Commits:
+  - `fix(step-8.1): align liveness and face-match outcomes with spec`
+  - `docs(step-8.1): record biometric outcome corrections` (this commit)
+- The original Step 8 implementation inverted the liveness thresholds: a score
+  <= `liveness_suspicious_max` requested a new selfie and a borderline score
+  went to manual review. The requested behaviour is the opposite, so
+  `liveness_stage` now sends a clearly suspicious result to
+  `PENDING_MANUAL_REVIEW` with `LIVENESS_SUSPECTED` (no counter consumed) and a
+  borderline result to `RESUBMISSION_REQUIRED` with `LIVENESS_UNCERTAIN`
+  (consuming `liveness_face_match`). The third borderline attempt rejects with
+  `RETRY_LIMIT_EXCEEDED`.
+- Stable codes were renamed to the names requested by the client contract:
+  `SELFIE_FACE_NOT_PRESENT` → `SELFIE_NO_FACE`, `SELFIE_POOR_LIGHTING` →
+  `SELFIE_TOO_DARK`, `SELFIE_FACE_NOT_CENTERED` → `SELFIE_FACE_OFF_CENTER`,
+  `LIVENESS_SUSPICIOUS` → `LIVENESS_SUSPECTED`, `LIVENESS_BORDERLINE` →
+  `LIVENESS_UNCERTAIN` and `FACE_MATCH_LOW` → `FACE_MISMATCH`. These are not
+  persisted database enum values, so no migration is needed; historical rows
+  keep their old strings.
+- New proof test:
+  `tests/test_step8_biometric.py::test_third_borderline_liveness_rejects`
+  asserts two borderline retries with `LIVENESS_UNCERTAIN`, the biometric
+  `RESUBMISSION_REQUIRED` group, and a third attempt that rejects with an
+  unsigned `Decision` and `RETRY_LIMIT_EXCEEDED`. Existing liveness/face-match
+  branch and counter-isolation tests were updated for the corrected mapping.
+- Decision not in the prompt: a face-match result with no detectable face still
+  takes the retry path (`FACE_NOT_DETECTED`, shared counter) rather than manual
+  review; a missing portrait document or provider ERROR/timeout fails safe to
+  manual review with `AI_PROCESSING_FAILURE`. Selfie quality indicator failures
+  retry with the six stable codes, while an overall low confidence without a
+  failing indicator goes to manual review (`SELFIE_QUALITY_INSUFFICIENT`).
+- No new migration, endpoint, status or setting. The annotated
+  `step-8-biometric` tag was moved to this final documentation commit.

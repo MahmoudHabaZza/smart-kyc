@@ -219,8 +219,8 @@ metadata-free JPEG is stored under an opaque key with envelope encryption.
 | Stage | Retry counter | Definite negative | Borderline/REVIEW |
 | --- | --- | --- | --- |
 | `selfie_quality` | `selfie_quality` | quality code → resubmit | `SELFIE_QUALITY_INSUFFICIENT` → manual review |
-| `liveness` | `liveness_face_match` | `LIVENESS_SUSPICIOUS` → resubmit | `LIVENESS_BORDERLINE` → manual review |
-| `face_match` | `liveness_face_match` | `FACE_NOT_DETECTED`/`FACE_MATCH_LOW` → resubmit | `FACE_MATCH_AMBIGUOUS` → manual review |
+| `liveness` | `liveness_face_match` | `LIVENESS_UNCERTAIN` (borderline) → resubmit | `LIVENESS_SUSPECTED` (score <= suspicious_max) → manual review |
+| `face_match` | `liveness_face_match` | `FACE_NOT_DETECTED`/`FACE_MISMATCH` → resubmit | `FACE_MATCH_AMBIGUOUS` → manual review |
 | `biometric_result` | none on pass | — | sets `BIOMETRIC_VERIFICATION_PASSED` |
 
 Each counter allows `MAX_STAGE_ATTEMPTS=3`. Liveness and face match deliberately
@@ -259,11 +259,11 @@ only stable codes, stage names and counts — no PII, storage keys or similarity
 scores. Provider telemetry in `stage_results` is the only place scores live.
 
 Step 8 error codes: `BIOMETRIC_NOT_ALLOWED`, `ID_VERIFICATION_REQUIRED`,
-`BIOMETRIC_THRESHOLDS_INVALID`, `SELFIE_FACE_NOT_PRESENT`,
-`SELFIE_FACE_NOT_VISIBLE`, `SELFIE_LOW_RESOLUTION`, `SELFIE_POOR_LIGHTING`,
-`SELFIE_BLURRY`, `SELFIE_FACE_NOT_CENTERED`, `SELFIE_QUALITY_INSUFFICIENT`,
-`LIVENESS_SUSPICIOUS`, `LIVENESS_BORDERLINE`, `FACE_NOT_DETECTED`,
-`FACE_MATCH_LOW`, `FACE_MATCH_AMBIGUOUS`, plus reused `INVALID_FILE`,
+`BIOMETRIC_THRESHOLDS_INVALID`, `SELFIE_NO_FACE`, `SELFIE_FACE_NOT_VISIBLE`,
+`SELFIE_LOW_RESOLUTION`, `SELFIE_TOO_DARK`, `SELFIE_BLURRY`,
+`SELFIE_FACE_OFF_CENTER`, `SELFIE_QUALITY_INSUFFICIENT`, `LIVENESS_SUSPECTED`,
+`LIVENESS_UNCERTAIN`, `FACE_NOT_DETECTED`, `FACE_MISMATCH`,
+`FACE_MATCH_AMBIGUOUS`, plus reused `INVALID_FILE`,
 `RATE_LIMITED`, `RETRY_LIMIT_EXCEEDED`, `TOTAL_UPLOAD_LIMIT_EXCEEDED` and
 `AI_PROCESSING_FAILURE`.
 
