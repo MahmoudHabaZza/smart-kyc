@@ -43,10 +43,10 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["app"]
+packages = ["app", "mock_bank"]
 
 [tool.hatch.build.targets.sdist]
-include = ["app", "alembic", "README.md", "pyproject.toml"]
+include = ["app", "mock_bank", "alembic", "README.md", "pyproject.toml"]
 
 [tool.pytest.ini_options]
 minversion = "8.0"
@@ -58,7 +58,7 @@ asyncio_default_fixture_loop_scope = "function"
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["app", "tests"]
+src = ["app", "mock_bank", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "C4", "SIM", "RUF"]

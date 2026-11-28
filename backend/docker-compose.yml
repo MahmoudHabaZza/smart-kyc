@@ -132,7 +132,9 @@ services:
       DELIVERY_MAX_AGE_SECONDS: ${DELIVERY_MAX_AGE_SECONDS:-86400}
       DELIVERY_SCAN_SECONDS: ${DELIVERY_SCAN_SECONDS:-30.0}
       SIGNATURE_MAX_RETRIES: ${SIGNATURE_MAX_RETRIES:-5}
-      CALLBACK_ALLOW_PRIVATE_HOSTS: ${CALLBACK_ALLOW_PRIVATE_HOSTS:-false}
+      # Dev-only: allows the outbox to reach the mock_bank service on the
+      # Compose network. Settings validation refuses this outside development.
+      CALLBACK_ALLOW_PRIVATE_HOSTS: "true"
     ports:
       - "${API_PORT:-8000}:8000"
     volumes:
@@ -202,7 +204,41 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  mock_bank:
+    build:
+      context: .
+      target: dev
+    command: >-
+      sh -c "python -m scripts.setup_mock_bank && exec uvicorn mock_bank.app:app --host 0.0.0.0 --port 9000 --no-access-log"
+    environment:
+      ENVIRONMENT: development
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      MOCK_BANK_DB_PATH: /var/lib/mock-bank/mock_bank.sqlite3
+      MOCK_BANK_JWKS_URL: http://api:8000/.well-known/ekyc-keys
+      MOCK_BANK_VECTOR_PATH: /app/tests/vectors/signing_vectors.json
+      MOCK_BANK_JWKS_CACHE_SECONDS: ${MOCK_BANK_JWKS_CACHE_SECONDS:-300}
+      MOCK_BANK_TIMESTAMP_TOLERANCE: ${MOCK_BANK_TIMESTAMP_TOLERANCE:-300}
+    ports:
+      - "${MOCK_BANK_PORT:-9000}:9000"
+    volumes:
+      - mock_bank_data:/var/lib/mock-bank
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health').read()
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   postgres_data:
   redis_data:
   document_storage:
+  mock_bank_data:

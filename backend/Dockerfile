@@ -17,6 +17,7 @@ RUN apt-get update \
 FROM base AS runtime
 COPY pyproject.toml uv.lock README.md alembic.ini ./
 COPY app ./app
+COPY mock_bank ./mock_bank
 COPY alembic ./alembic
 RUN uv sync --frozen --no-dev --no-editable
 ENV PATH="/app/.venv/bin:$PATH"
@@ -27,6 +28,7 @@ CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-acc
 FROM base AS dev
 COPY pyproject.toml uv.lock README.md alembic.ini ./
 COPY app ./app
+COPY mock_bank ./mock_bank
 COPY alembic ./alembic
 COPY scripts ./scripts
 COPY tests ./tests
