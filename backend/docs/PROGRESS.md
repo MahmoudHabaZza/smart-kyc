@@ -1170,3 +1170,120 @@ virtual environment.
   APIs, real AI/external providers and any future product decision to allow a
   reviewer to approve a non-clear gate.
 
+## Step 10.1 — Housekeeping
+
+- Commits:
+  - `d195768` `docs(step-10.1): clarify scoring defaults and reason-code aliases`
+  - `59f9d1a` `test(step-10.1): enforce lowercase audit action names`
+- (a) Weight/floor defaults are explicitly documented in `docs/scoring.md` and
+  `README.md`; the alias contract is documented as
+  `SCORING_COMPONENT_FLOOR_FAILED = COMPONENT_BELOW_FLOOR`,
+  `SCORING_RISK_INDICATOR_DETECTED = RISK_INDICATOR:<name>` and
+  `SCORING_EVIDENCE_INCOMPLETE = INCOMPLETE_VERIFICATION`.
+- (b) `docker compose ps` showed all six services up: `api`, `worker`,
+  `ai_worker`, `beat`, `postgres` and `redis`.
+- (c) No data migration was needed: every stored `audit_logs.action` value was
+  already lowercase, and a regression test now fails if an `AuditAction` value
+  breaks the lowercase convention.
+- (d) `git remote -v` produced no output; no remote existed or was added and
+  nothing was pushed.
+- The Step 9.1 quoted tests were re-run, and the four Step 10 Compose smokes
+  still produced `verified`/`VERIFIED` (`0.96`), high-threshold
+  `pending_manual_review` with `LOW_OVERALL_SCORE`, `blacklist_id_match` →
+  `rejected` with `BLACKLIST_MATCH`, and `government_not_found` →
+  `pending_manual_review` with `GOV_RECORD_NOT_FOUND`; `tipping_off_check=pass`
+  in every run. A formatting-only commit was used instead of amending a visible
+  commit.
+
+## Step 11A — Signed decisions and the bank delivery outbox
+
+- Commit: `feat(step-11): add signed decisions and bank delivery outbox`
+  (this commit). No tag is created in 11A; `step-11-signed-delivery` is deferred
+  until 11B. No earlier commit was amended, no remote was added and nothing was
+  pushed.
+- Scope: every terminal `VERIFIED`, `REJECTED` or `CANCELLED` decision is signed
+  with Ed25519 in the same transaction that writes its canonical payload and
+  one durable tenant-scoped outbox row. `PENDING_MANUAL_REVIEW` and
+  `RESUBMISSION_REQUIRED` remain unsigned. Reviewer APIs, admin APIs and the
+  mock bank service/docs are deferred to 11B.
+- Migration: `c1f4a7b92e63` revises `a6d9f1c3b7e2`. It adds the
+  `cancelled` decision label, signing/retry bookkeeping columns on `decisions`,
+  the `decision_deliveries` table with the `delivery_status` enum, immutable
+  signed-row triggers for PostgreSQL and an eligible retry time for legacy
+  unsigned terminal rows. Enum labels are retained on downgrade.
+- Fresh PostgreSQL cycle on temporary database `kyc_step11a_cycle`:
+  `upgrade head` applied `a6d9f1c3b7e2 -> c1f4a7b92e63`; `alembic check`
+  reported `No new upgrade operations detected.`; `alembic downgrade
+  a6d9f1c3b7e2` reversed it; `upgrade head` reapplied it; the second
+  `alembic check` again reported `No new upgrade operations detected.`
+  The temporary database was dropped afterwards; no
+  `docker compose down -v` or `docker volume prune` was used.
+- Signing contract: canonical version-1 JSON has sorted keys, compact UTF-8 and
+  microsecond UTC timestamps ending in `Z`. It contains only ids, the opaque
+  bank `client_reference`, outcome, timestamps, nonce, kid, three boolean
+  evidence flags and (for `REJECTED`/`CANCELLED`) allow-listed reason codes;
+  scores, thresholds, PII and images are excluded. `client_reference` must match
+  a narrow opaque-identifier pattern. Frozen vectors cover verified, rejected
+  and cancelled payloads and exact signatures. Signing failure routes an
+  intended `VERIFIED` row to `PENDING_MANUAL_REVIEW` with `SIGNATURE_FAILURE`;
+  `REJECTED`/`CANCELLED` keep their outcome and retry with capped jitter up to
+  `SIGNATURE_MAX_RETRIES`, then audit `signature_failed_persistent`. Repeated
+  `create_decision` calls cannot bypass backoff or the retry ceiling.
+- Delivery contract: one deterministic UUIDv5 outbox row per decision, statuses
+  `pending`, `processing`, `sent`, `failed`, `permanent_failure` and `expired`.
+  The POST sends raw canonical JSON with `Content-Type: application/json` and
+  `X-EKYC-Decision-Id`, `X-EKYC-Kid`, `X-EKYC-Signature`, `X-EKYC-Nonce`;
+  redirects are never followed, only 2xx succeeds, 408/429 and transport errors
+  retry, redirects/most 4xx are permanent, stale `processing` rows are reclaimed
+  after a lease of at least 30 seconds, and `delivery_max_age_seconds` expires
+  old rows. Callback URLs are validated at bank creation and again before each
+  send; DNS is resolved to public IPs, the connection is pinned, and `Host`/TLS
+  SNI preserve the bank name. Plain HTTP and `CALLBACK_ALLOW_PRIVATE_HOSTS` are
+  development-only. Missing callback URLs create a tenant-scoped
+  `permanent_failure` row with `CALLBACK_URL_MISSING`.
+- Endpoints and CLI: `GET /.well-known/ekyc-keys`,
+  `GET /bank/sessions/{session_id}/decision`, `GET /client/session/redirect`,
+  `python -m app.modules.signing.cli generate --kid <kid>` and
+  `python -m app.modules.signing.cli show`. The bank pull requires an API key
+  and returns `decision_id`, `session_id`, `status`, `kid`, `algorithm`,
+  `signature` and the parsed `payload`. The client redirect is a `303` to the
+  exact registered `return_url` with only `decision_id`, `status`, `signature`
+  and `kid`; no blacklist, government, scoring or reason-code detail is
+  disclosed.
+- Configuration: `SIGNING_KEYS`, `SIGNING_ACTIVE_KID`, `DECISION_TTL_SECONDS`,
+  `DELIVERY_TIMEOUT_SECONDS`, `DELIVERY_MAX_ATTEMPTS`,
+  `DELIVERY_BACKOFF_BASE_SECONDS`, `DELIVERY_BACKOFF_MAX_SECONDS`,
+  `DELIVERY_MAX_AGE_SECONDS`, `DELIVERY_SCAN_SECONDS`, `SIGNATURE_MAX_RETRIES`
+  and `CALLBACK_ALLOW_PRIVATE_HOSTS` are documented in `.env.example` and passed
+  to every Compose process. The key ring is parsed from one source so a `.env`
+  value cannot be merged into a deployment ring; staging/production reject
+  documented example keys and private-host callbacks.
+- Audit actions: `decision_signed`, `signature_failed`,
+  `signature_failed_persistent`, `decision_delivered`,
+  `decision_delivery_failed`, `decision_delivery_permanent_failure`,
+  `decision_delivery_expired`, `decision_pulled` and `client_redirect_issued`.
+  Reason/error codes added or reused: `CONSENT_DECLINED`, `SIGNATURE_FAILURE`,
+  `SIGNATURE_FAILED_PERSISTENT`, `DECISION_NOT_AVAILABLE`,
+  `CALLBACK_URL_MISSING` and `CALLBACK_UNSAFE`.
+- Docker verification: `docker compose config --quiet` passed and
+  `docker compose ps` showed all six services up (`api`, `worker`, `ai_worker`,
+  `beat`, `postgres`, `redis`).
+- Quality gates after the final code edits: `uv run pytest -q` → **498 passed,
+  1 warning in 77.72s**; `uv run ruff check .` → `All checks passed!`;
+  `uv run ruff format --check .` → `186 files already formatted`;
+  `uv run mypy app` → `Success: no issues found in 131 source files`.
+- Decisions not in the prompt:
+  - Consent decline is represented as a pre-case `CANCELLED` decision with
+    `case_id = NULL`; existing `PENDING_MANUAL_REVIEW` rows remain unsigned.
+  - The canonical timestamp uses UTC microseconds ending in `Z`; a payload
+    version bump is required for any future field change.
+  - `reason_codes` are signed only for `REJECTED`/`CANCELLED`; all other
+    outcomes omit them, and only stable application codes are accepted.
+  - A stale `processing` outbox row is recovered after
+    `max(delivery_timeout_seconds * 4, 30)` seconds and audited as a failed
+    delivery before being retried.
+  - The key ring uses an explicit JSON source so a stale development key cannot
+    be deep-merged into a deployment's active ring.
+- Open TODOs: Step 11B reviewer/manual-decision APIs, mock bank service/docs,
+  final tag and real AI/external providers.
+

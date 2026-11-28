@@ -1,13 +1,9 @@
 """Next-step hand-off hooks invoked by the verification pipelines.
 
-Both hooks are called from after-commit callbacks, so the owning transaction is
-already durable when work is published. Step 9 dispatches the automated checks
-and the Step 10 decision task for real; decision delivery stays log-only until
-the signing/callback step.
-
-Only an opaque case id crosses the queue boundary. The decision task resolves
-the tenant from the persisted case row rather than trusting a caller-supplied
-bank id.
+All hooks are called from after-commit callbacks, so the owning transaction is
+already durable when work is published. Step 11A publishes a stable outbox id;
+the delivery worker resolves the signed decision and target itself. Only opaque
+identifiers cross the queue boundary.
 """
 
 from __future__ import annotations
@@ -45,6 +41,13 @@ def enqueue_decision(case_id: uuid.UUID) -> None:
     )
 
 
-def enqueue_decision_delivery(case_id: uuid.UUID) -> None:
-    """Log-only placeholder for the later signing/callback delivery step."""
-    log.info("hook.enqueue_decision_delivery", case_id=str(case_id))
+def enqueue_decision_delivery(delivery_id: uuid.UUID) -> None:
+    """Publish one durable outbox row for its first delivery attempt."""
+    from app.workers.tasks import deliver_signed_decision
+
+    deliver_signed_decision.apply_async(args=[str(delivery_id)], queue="default")
+    log.info(
+        "hook.enqueue_decision_delivery",
+        delivery_id=str(delivery_id),
+        queue="default",
+    )

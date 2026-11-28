@@ -575,7 +575,7 @@ async def test_personal_info_cannot_be_submitted_twice(
     assert replay.json()["error"]["code"] == ErrorCode.PERSONAL_INFO_CONFLICT.value
 
 
-async def test_national_id_attempt_limit_creates_only_an_unsigned_rejection(
+async def test_national_id_attempt_limit_creates_only_a_signed_pre_case_rejection(
     api_client: TestClient,
     bank_api_keys: dict[str, str],
     session_factory: async_sessionmaker[AsyncSession],
@@ -619,7 +619,8 @@ async def test_national_id_attempt_limit_creates_only_an_unsigned_rejection(
 
     assert decision.case_id is None
     assert decision.decision is DecisionOutcome.REJECTED
-    assert decision.signature is None
+    assert decision.signature is not None
+    assert decision.payload is not None
     assert len(limit_events) == 1
 
 

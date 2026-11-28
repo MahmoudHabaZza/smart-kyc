@@ -33,7 +33,6 @@ from app.modules.cases.models import CaseStatus, Document, VerificationCase
 from app.modules.cases.service import attempts_for, record_stage_result, register_failure
 from app.modules.cases.state_machine import transition_case
 from app.modules.client.file_validation import FileValidationError, validate_image_upload
-from app.modules.decisions.models import Decision
 from app.modules.sessions.models import SessionStatus, VerificationSession
 from app.modules.sessions.state_machine import transition_session
 from app.storage.service import EncryptedFileStore
@@ -225,16 +224,17 @@ async def _reject_invalid_upload(
     if exhausted:
         transition_case(case, CaseStatus.REJECTED)
         transition_session(entity, SessionStatus.REJECTED)
-        decision = Decision(
+        from app.modules.decisions.service import create_decision
+
+        await create_decision(
+            session,
             bank_id=entity.bank_id,
-            case_id=case.id,
-            decision=DecisionOutcome.REJECTED,
-            reason_codes=["RETRY_LIMIT_EXCEEDED"],
+            outcome=DecisionOutcome.REJECTED,
+            reason_codes=[ErrorCode.RETRY_LIMIT_EXCEEDED.value],
             breakdown={"file_upload_reason": reason, "attempts": used},
+            case_id=case.id,
             source=DecisionSource.AUTOMATED,
-            # Unsigned: signing and callback delivery are later steps.
         )
-        session.add(decision)
         await record_request(
             session,
             request,

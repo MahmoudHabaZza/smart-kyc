@@ -20,6 +20,9 @@ from app.db.session import engine
 from app.modules.audit.router import router as audit_router
 from app.modules.auth.router import router as auth_router
 from app.modules.client.router import bank_router, client_router
+from app.modules.decisions.router import router as decisions_router
+from app.modules.signing.keys import warm_up_signing_keys
+from app.modules.signing.router import router as signing_router
 
 settings = get_settings()
 log = get_logger(__name__)
@@ -32,6 +35,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Fail startup on a refused mock provider or bad registry entry before any
     # request can dispatch AI work. Cached once per API process.
     warm_up_providers()
+    # Refuse to serve requests with a missing/malformed key ring or unknown kid.
+    warm_up_signing_keys()
     app.state.redis = Redis.from_url(settings.redis_url, decode_responses=True)
     log.info("api.started", environment=settings.environment, version=__version__)
     try:
@@ -63,5 +68,7 @@ if settings.cors_allowed_origins:
 app.include_router(health_router)
 app.include_router(auth_router)
 app.include_router(audit_router)
+app.include_router(signing_router)
 app.include_router(bank_router)
+app.include_router(decisions_router)
 app.include_router(client_router)

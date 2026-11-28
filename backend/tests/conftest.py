@@ -31,6 +31,15 @@ _TEST_ENVIRONMENT: dict[str, str] = {
     ),
     "STORAGE_ACTIVE_KEY_VERSION": "v1",
     "JWT_SECRET_KEY": "test-jwt-secret-for-hermetic-suite",
+    # Deterministic Ed25519 ring: two kids prove active-key signing and that a
+    # retired key remains verifiable. No production key is present in the repo.
+    "SIGNING_KEYS": json.dumps(
+        {
+            "sk-6e12d8d8db07b7e5": "tOpDaJxQWmVTefOgxBzcjNjWgI6LPIHhzimSlr1ED_U",
+            "sk-38102aa0a94add5a": "6mO_Ll54Ih22ULaLtNfdM_bAPnqWsR8S5x40Cz-s6LI",
+        }
+    ),
+    "SIGNING_ACTIVE_KID": "sk-6e12d8d8db07b7e5",
     # Tests intentionally exercise mock providers outside "development"; they
     # must opt in explicitly, exactly as a demo deployment would.
     "ALLOW_MOCK_AI_IN_PROD": "true",
@@ -59,6 +68,7 @@ from app.modules.audit.schema import SQLITE_AUDIT_TRIGGERS
 from app.modules.auth.models import User
 from app.modules.auth.security import hash_password
 from app.modules.banks.service import create_api_key, create_bank
+from app.modules.decisions.schema import SQLITE_SIGNED_DECISION_TRIGGERS
 from app.storage.deps import get_document_store
 from app.storage.local import LocalFileSystemStorage
 from app.storage.service import EncryptedFileStore
@@ -116,6 +126,14 @@ class FakeRedis:
 def fake_redis() -> FakeRedis:
     """A fresh rate-limiter Redis double for one test."""
     return FakeRedis()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_delivery_broker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep after-commit delivery hooks off the real Celery broker in tests."""
+    from app.workers import hooks
+
+    monkeypatch.setattr(hooks, "enqueue_decision_delivery", lambda _delivery_id: None)
 
 
 @pytest.fixture
@@ -223,7 +241,7 @@ async def db_engine() -> AsyncIterator[AsyncEngine]:
     )
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
-        for statement in SQLITE_AUDIT_TRIGGERS:
+        for statement in (*SQLITE_AUDIT_TRIGGERS, *SQLITE_SIGNED_DECISION_TRIGGERS):
             await connection.exec_driver_sql(statement)
     try:
         yield engine

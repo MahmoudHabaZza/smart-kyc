@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import UTC, datetime
 from typing import Literal
+from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from redis.asyncio import Redis
 from sqlalchemy import select
@@ -20,8 +23,10 @@ from app.core.errors import AppError, ErrorCode
 from app.core.rate_limit import FixedWindowLimiter
 from app.core.time import as_utc
 from app.db.session import get_db_session
-from app.modules.audit.service import record_request
+from app.db.tenancy import platform_scope
+from app.modules.audit.service import record, record_request
 from app.modules.banks.deps import BankAppContext, get_bank_app_context
+from app.modules.banks.models import Bank
 from app.modules.cases.models import (
     CaseStageAttempt,
     CaseStatus,
@@ -48,12 +53,15 @@ from app.modules.client.service import (
     submit_personal_info,
 )
 from app.modules.consent.notices import ConsentNotice, get_notice
+from app.modules.decisions.models import Decision
 from app.modules.sessions.models import SessionStatus, VerificationSession
 from app.modules.sessions.service import (
     consume_session_token,
     find_session_by_token_hash,
     hash_session_token,
 )
+from app.modules.signing.payload import parse_expires_at
+from app.modules.signing.signer import encode_signature
 from app.storage.deps import get_document_store
 from app.storage.service import EncryptedFileStore
 
@@ -478,6 +486,74 @@ async def get_session_status(
         expires_at=entity.expires_at,
         return_url=entity.return_url,
     )
+
+
+@client_router.get(
+    "/session/redirect",
+    response_class=RedirectResponse,
+    summary="Redirect the applicant to the bank's registered return URL",
+)
+async def client_session_redirect(
+    context: ClientContext = Depends(get_client_session_context),
+    session: AsyncSession = Depends(get_db_session),
+) -> RedirectResponse:
+    """Hand only an opaque signed-status envelope back to the registered URL."""
+    entity = context.verification_session
+    with platform_scope():
+        bank = await session.get(Bank, entity.bank_id)
+    registered_url = entity.return_url
+    if bank is None or not registered_url or registered_url not in bank.allowed_redirect_urls:
+        raise AppError(
+            ErrorCode.SESSION_INVALID,
+            "This session has no registered return URL.",
+            status_code=409,
+        )
+    decision = (
+        await session.execute(select(Decision).where(Decision.session_id == entity.id))
+    ).scalar_one_or_none()
+    if decision is None or decision.signature is None or not decision.payload:
+        raise AppError(
+            ErrorCode.DECISION_NOT_AVAILABLE,
+            "The verification decision is not available yet.",
+            status_code=409,
+        )
+    expiry = parse_expires_at(json.loads(decision.payload))
+    if expiry is not None and datetime.now(UTC) > as_utc(expiry):
+        raise AppError(
+            ErrorCode.DECISION_NOT_AVAILABLE,
+            "The signed decision is no longer valid.",
+            status_code=409,
+        )
+
+    parsed = urlsplit(registered_url)
+    query = urlencode(
+        {
+            "decision_id": str(decision.id),
+            "status": decision.decision.value,
+            "signature": encode_signature(decision.signature),
+            "kid": decision.signing_kid or "",
+        }
+    )
+    redirect_url = urlunsplit(
+        (
+            parsed.scheme,
+            parsed.netloc,
+            parsed.path,
+            f"{parsed.query}&{query}" if parsed.query else query,
+            "",
+        )
+    )
+    await record(
+        session,
+        action=AuditAction.CLIENT_REDIRECT_ISSUED.value,
+        target_type="verification_session",
+        target_id=entity.id,
+        bank_id=entity.bank_id,
+        actor_type=AuditActorType.SYSTEM,
+        metadata={"decision_id": str(decision.id), "status": decision.decision.value},
+    )
+    await session.commit()
+    return RedirectResponse(redirect_url, status_code=303)
 
 
 @client_router.get(

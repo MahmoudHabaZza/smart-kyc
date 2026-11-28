@@ -42,6 +42,11 @@ _DEPLOYMENT_SECRETS: dict[str, str] = {
     "STORAGE_MASTER_KEYS": '{"v1":"deployment-storage-master-key"}',
     "STORAGE_ACTIVE_KEY_VERSION": "v1",
     "JWT_SECRET_KEY": "deployment-jwt-secret",
+    "SIGNING_KEYS": (
+        '{"sk-deployment-1":"SOwveEZn19lGk4irvvPnUpOu2_AvahTB9XqpY6O7-xI",'
+        '"sk-deployment-2":"LJxlJdZVIt9aCumw3dY8s3np6NbQqXnVXAKvsDQufWg"}'
+    ),
+    "SIGNING_ACTIVE_KID": "sk-deployment-1",
     "CORS_ALLOWED_ORIGINS": '["https://app.example.com"]',
 }
 
@@ -354,6 +359,15 @@ def test_storage_master_key_is_distinct_from_other_secrets(
         ("AUDIT_HMAC_KEY", "dev-only-audit-hmac-key-change-me", "placeholder"),
         ("STORAGE_MASTER_KEYS", None, "storage_master_keys"),
         ("STORAGE_MASTER_KEYS", '{"v1":"dev-only-storage-master-key-change-me"}', "placeholder"),
+        ("SIGNING_KEYS", None, "signing_keys"),
+        ("SIGNING_ACTIVE_KID", None, "signing_active_kid"),
+        ("SIGNING_KEYS", '{"sk-deployment-1":"not-a-valid-key"}', "32 raw bytes"),
+        (
+            "SIGNING_KEYS",
+            '{"sk-deployment-1":"tOpDaJxQWmVTefOgxBzcjNjWgI6LPIHhzimSlr1ED_U"}',
+            "example",
+        ),
+        ("SIGNING_ACTIVE_KID", "sk-unknown", "signing_active_kid"),
     ],
 )
 def test_app_startup_outside_development_rejects_invalid_security_keys(

@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.disclosure import assert_no_internal_automated_terms
@@ -19,6 +19,7 @@ from app.modules.audit.models import AuditLog
 from app.modules.cases.models import CaseStatus, StageResult, VerificationCase
 from app.modules.client.service import current_step
 from app.modules.decisions.models import Decision
+from app.modules.delivery.models import stable_delivery_id
 from app.modules.scoring.defaults import (
     DEFAULT_APPROVAL_THRESHOLD,
     DEFAULT_DECISION_THRESHOLDS,
@@ -229,7 +230,17 @@ async def _snapshot(
                 .all()
             )
             audits = (
-                (await session.execute(select(AuditLog).where(AuditLog.target_id == str(case_id))))
+                (
+                    await session.execute(
+                        select(AuditLog).where(
+                            AuditLog.bank_id == case.bank_id,
+                            or_(
+                                AuditLog.target_id == str(case_id),
+                                AuditLog.target_type.in_(("decision", "decision_delivery")),
+                            ),
+                        )
+                    )
+                )
                 .scalars()
                 .all()
             )
@@ -265,8 +276,10 @@ async def test_verified_decision_is_persisted_once_and_stores_no_pii(
     decision = snapshot["decisions"][0]
     assert decision.decision is DecisionOutcome.VERIFIED
     assert decision.source is DecisionSource.AUTOMATED
-    assert decision.signature is None
-    assert delivered == [case_id]
+    assert decision.signature is not None
+    assert decision.payload is not None
+    assert decision.signing_kid == "sk-6e12d8d8db07b7e5"
+    assert delivered == [stable_delivery_id(decision.id)]
 
     evaluation = snapshot["evaluations"][0]
     assert evaluation.engine_version == "1.0"
@@ -280,6 +293,7 @@ async def test_verified_decision_is_persisted_once_and_stores_no_pii(
         AuditAction.DECISION_STARTED.value,
         AuditAction.DECISION_SCORED.value,
         AuditAction.DECISION_VERIFIED.value,
+        AuditAction.DECISION_SIGNED.value,
         AuditAction.DECISION_DELIVERY_QUEUED.value,
     }
     assert snapshot["actions"].count(AuditAction.DECISION_SCORED.value) == 1

@@ -135,6 +135,15 @@ class ErrorCode(StrEnum):
     SCORING_RISK_INDICATOR_DETECTED = "SCORING_RISK_INDICATOR_DETECTED"
     LOW_OVERALL_SCORE = "LOW_OVERALL_SCORE"
 
+    # Step 11A: signing and delivery reason/error codes. These are internal or
+    # bank-facing; the applicant only sees the generic decision outcome.
+    CONSENT_DECLINED = "CONSENT_DECLINED"
+    SIGNATURE_FAILURE = "SIGNATURE_FAILURE"
+    SIGNATURE_FAILED_PERSISTENT = "SIGNATURE_FAILED_PERSISTENT"
+    DECISION_NOT_AVAILABLE = "DECISION_NOT_AVAILABLE"
+    CALLBACK_URL_MISSING = "CALLBACK_URL_MISSING"
+    CALLBACK_UNSAFE = "CALLBACK_UNSAFE"
+
 
 class FieldErrorCode(StrEnum):
     """Stable per-field validation codes localised by the client app."""

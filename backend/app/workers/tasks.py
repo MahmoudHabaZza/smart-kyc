@@ -39,7 +39,6 @@ from app.modules.cases.service import (
     case_tenant_scope,
     transition_case_status,
 )
-from app.modules.decisions.models import Decision
 from app.modules.scoring.engine import (
     COMPONENT_STAGE_TYPES,
     COMPONENTS,
@@ -387,53 +386,50 @@ async def _finalize_evaluation(
     """Persist the final status and VERIFIED Decision exactly once."""
     case_id = case.id
     if evaluation.outcome is DecisionOutcome.VERIFIED:
-        existing = (
-            await session.execute(select(Decision).where(Decision.case_id == case_id))
-        ).scalar_one_or_none()
-        if existing is None:
-            session.add(
-                Decision(
-                    bank_id=bank_id,
-                    case_id=case_id,
-                    decision=DecisionOutcome.VERIFIED,
-                    reason_codes=list(evaluation.reason_codes),
-                    breakdown={
-                        "engine_version": ENGINE_VERSION,
-                        "component_scores": evaluation.component_scores,
-                        "normalized_weights": evaluation.normalized_weights,
-                        "thresholds": evaluation.thresholds,
-                        "risk_indicators": list(evaluation.risk_indicators),
-                    },
-                    source=DecisionSource.AUTOMATED,
-                    # Signing and bank callbacks belong to a later step.
-                )
-            )
-            await session.flush()
-        await transition_case_status(session, case_id, CaseStatus.VERIFIED)
-        verification_session = await session.get(VerificationSession, case.session_id)
-        if (
-            verification_session is not None
-            and verification_session.status is not SessionStatus.COMPLETED
-        ):
-            transition_session(verification_session, SessionStatus.COMPLETED)
-        await _audit_decision(
-            session,
-            bank_id=bank_id,
-            case_id=case_id,
-            action=AuditAction.DECISION_VERIFIED,
-            metadata={"outcome": evaluation.outcome.value},
-        )
-        await _audit_decision(
-            session,
-            bank_id=bank_id,
-            case_id=case_id,
-            action=AuditAction.DECISION_DELIVERY_QUEUED,
-            metadata={"transport": "log_only"},
-        )
-        from app.workers.hooks import enqueue_decision_delivery
+        from app.modules.decisions.service import create_decision
 
-        queue_after_commit(session, lambda: enqueue_decision_delivery(case_id))
-        final_status = CaseStatus.VERIFIED
+        decision = await create_decision(
+            session,
+            bank_id=bank_id,
+            outcome=DecisionOutcome.VERIFIED,
+            reason_codes=list(evaluation.reason_codes),
+            breakdown={
+                "engine_version": ENGINE_VERSION,
+                "component_scores": evaluation.component_scores,
+                "normalized_weights": evaluation.normalized_weights,
+                "thresholds": evaluation.thresholds,
+                "risk_indicators": list(evaluation.risk_indicators),
+            },
+            case_id=case_id,
+            source=DecisionSource.AUTOMATED,
+        )
+        # If signing failed, the decision was downgraded to manual review.
+        if decision.decision is DecisionOutcome.VERIFIED:
+            await transition_case_status(session, case_id, CaseStatus.VERIFIED)
+            verification_session = await session.get(VerificationSession, case.session_id)
+            if (
+                verification_session is not None
+                and verification_session.status is not SessionStatus.COMPLETED
+            ):
+                transition_session(verification_session, SessionStatus.COMPLETED)
+            await _audit_decision(
+                session,
+                bank_id=bank_id,
+                case_id=case_id,
+                action=AuditAction.DECISION_VERIFIED,
+                metadata={"outcome": evaluation.outcome.value},
+            )
+            final_status = CaseStatus.VERIFIED
+        else:
+            await transition_case_status(session, case_id, CaseStatus.PENDING_MANUAL_REVIEW)
+            await _audit_decision(
+                session,
+                bank_id=bank_id,
+                case_id=case_id,
+                action=AuditAction.SIGNATURE_FAILED,
+                metadata={"routed_to": DecisionOutcome.PENDING_MANUAL_REVIEW.value},
+            )
+            final_status = CaseStatus.PENDING_MANUAL_REVIEW
     else:
         await transition_case_status(session, case_id, CaseStatus.PENDING_MANUAL_REVIEW)
         await _audit_decision(
@@ -732,3 +728,27 @@ async def _cleanup_orphan_documents() -> int:
 def cleanup_orphan_documents_task() -> int:
     """Periodic beat task for orphaned encrypted files."""
     return _run_async(_cleanup_orphan_documents())
+
+
+@celery_app.task(name="app.workers.tasks.deliver_signed_decision", acks_late=True)
+def deliver_signed_decision(delivery_id: str) -> bool:
+    """First-attempt delivery of one stable outbox row after commit."""
+    from app.modules.delivery.service import deliver_one
+
+    return _run_async(deliver_one(uuid.UUID(delivery_id)))
+
+
+@celery_app.task(name="app.workers.tasks.retry_pending_signatures")
+def retry_pending_signatures_task() -> int:
+    """Periodic beat task for signing failures and legacy terminal decisions."""
+    from app.modules.decisions.service import retry_pending_signatures
+
+    return _run_async(retry_pending_signatures())
+
+
+@celery_app.task(name="app.workers.tasks.deliver_due_decisions")
+def deliver_due_decisions_task() -> int:
+    """Periodic beat task that claims and retries due outbox rows."""
+    from app.modules.delivery.service import claim_and_deliver_due
+
+    return _run_async(claim_and_deliver_due())

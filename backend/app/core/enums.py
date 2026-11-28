@@ -108,6 +108,9 @@ class DecisionOutcome(StrEnum):
     REJECTED = "rejected"
     PENDING_MANUAL_REVIEW = "pending_manual_review"
     RESUBMISSION_REQUIRED = "resubmission_required"
+    # Step 11A: consent declined before any case exists. It is terminal and is
+    # signed/delivered exactly like a case-level rejection.
+    CANCELLED = "cancelled"
 
 
 class DecisionSource(StrEnum):
@@ -234,3 +237,16 @@ class AuditAction(StrEnum):
     DECISION_VERIFIED = "decision_verified"
     DECISION_MANUAL_REVIEW = "decision_manual_review"
     DECISION_DELIVERY_QUEUED = "decision_delivery_queued"
+
+    # Step 11A: signing, outbox delivery and bank/client hand-off. Metadata
+    # contains only ids, stable codes, statuses and counts — never payloads,
+    # headers, response bodies, reason codes sent to the applicant or PII.
+    DECISION_SIGNED = "decision_signed"
+    SIGNATURE_FAILED = "signature_failed"
+    SIGNATURE_FAILED_PERSISTENT = "signature_failed_persistent"
+    DECISION_DELIVERED = "decision_delivered"
+    DECISION_DELIVERY_FAILED = "decision_delivery_failed"
+    DECISION_DELIVERY_PERMANENT_FAILURE = "decision_delivery_permanent_failure"
+    DECISION_DELIVERY_EXPIRED = "decision_delivery_expired"
+    DECISION_PULLED = "decision_pulled"
+    CLIENT_REDIRECT_ISSUED = "client_redirect_issued"

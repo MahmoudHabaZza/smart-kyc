@@ -24,8 +24,8 @@ Enums are `StrEnum`; SQLAlchemy persists their `.value` via
 | — (internal) | `SessionStatus.PERSONAL_INFO_SUBMITTED` | `personal_info_submitted` | Personal info captured |
 | — (internal) | `SessionStatus.LINKED_TO_CASE` | `linked_to_case` | Verification case created |
 | — (internal) | `SessionStatus.COMPLETED` | `completed` | Terminal: flow finished |
-| "Cancelled - Consent Declined" | `SessionStatus.CANCELLED_CONSENT_DECLINED` | `cancelled_consent_declined` | Terminal: client declined consent |
-| "Rejected" | `SessionStatus.REJECTED` | `rejected` | Terminal: pre-case rejection (e.g. national-ID attempt limit, unsigned `Decision` with `case_id = NULL`) or post-case retry-limit rejection (unsigned `Decision` with `case_id` set); reachable from `linked_to_case` |
+| "Cancelled - Consent Declined" | `SessionStatus.CANCELLED_CONSENT_DECLINED` | `cancelled_consent_declined` | Terminal: client declined consent; signed pre-case `cancelled` decision with `CONSENT_DECLINED` |
+| "Rejected" | `SessionStatus.REJECTED` | `rejected` | Terminal: pre-case rejection (e.g. national-ID attempt limit, signed `Decision` with `case_id = NULL`) or post-case retry-limit rejection (signed `Decision` with `case_id` set); reachable from `linked_to_case` |
 | — (internal) | `SessionStatus.EXPIRED` | `expired` | Terminal: time limit reached |
 
 `GET /client/session` also exposes a `current_step` derived from the session
@@ -53,7 +53,7 @@ thresholds are never returned. The exact status → frontend step mapping is in
 | "Automated Checks Passed" | `CaseStatus.AUTOMATED_CHECKS_PASSED` | `automated_checks_passed` | All four Step 9 stages passed; Step 10 decision dispatch follows |
 | — (internal) | `CaseStatus.DECISION_IN_PROGRESS` | `decision_in_progress` | Step 10 decision running on the `default` queue; covered by the watchdog |
 | "Pending Manual Review" | `CaseStatus.PENDING_MANUAL_REVIEW` | `pending_manual_review` | Anything not a clean pass (except blacklist/retry-limit rejection) |
-| "Verified" | `CaseStatus.VERIFIED` | `verified` | Terminal: unsigned automated `Decision` persisted; signing/callback deferred |
+| "Verified" | `CaseStatus.VERIFIED` | `verified` | Terminal: signed automated `Decision` persisted and callback queued |
 | "Rejected" | `CaseStatus.REJECTED` | `rejected` | Terminal: blacklist match or retry limit exceeded |
 
 Step 6 allows `READY_FOR_ID_VERIFICATION`, `ID_VERIFICATION_IN_PROGRESS`,
@@ -69,8 +69,10 @@ Step 9 adds `AUTOMATED_VERIFICATION_IN_PROGRESS -> AUTOMATED_CHECKS_PASSED`,
 the scoring engine never rejects on a score. `enqueue_decision` now publishes
 `run_decision` to the `default` queue with only an opaque `case_id`; final
 statuses are idempotent no-ops and `DECISION_IN_PROGRESS` is covered by the
-watchdog. Only `VERIFIED` writes a `Decision`. Delivery stays log-only and
-no signing, callback or manual-review API exists yet.
+watchdog. The decision engine itself emits only `VERIFIED` (signed by Step
+11A) or `PENDING_MANUAL_REVIEW` (unsigned). Step 9 hard rejects and retry-limit
+rejections also produce signed terminal decisions. Bank pull, callback delivery
+and the client redirect are implemented; manual-review APIs are not.
 
 ### Biometric stages and retry counters (Step 8)
 
@@ -177,8 +179,12 @@ fail-safe codes are `STAGE_CRASH` and `AI_PROCESSING_FAILURE`.
 | Blacklist match / retry limit | `DecisionOutcome.REJECTED` | `rejected` |
 | Needs reviewer | `DecisionOutcome.PENDING_MANUAL_REVIEW` | `pending_manual_review` |
 | Client retry requested | `DecisionOutcome.RESUBMISSION_REQUIRED` | `resubmission_required` |
+| Consent declined before a case | `DecisionOutcome.CANCELLED` | `cancelled` |
 
 Step 10 emits only `VERIFIED` and `PENDING_MANUAL_REVIEW`. Step 9 hard rejects
-remain `REJECTED`; the engine never emits `REJECTED` or
-`RESUBMISSION_REQUIRED`. A `Decision` row is written only for `VERIFIED` and is
-unsigned; signing and callback delivery remain later work.
+remain `REJECTED`; the engine never emits `REJECTED`, `CANCELLED` or
+`RESUBMISSION_REQUIRED`. Step 11A signs `VERIFIED`, `REJECTED` and `CANCELLED`
+rows with a version-1 canonical Ed25519 payload and queues one delivery row;
+`PENDING_MANUAL_REVIEW` and `RESUBMISSION_REQUIRED` stay unsigned. The new
+`cancelled` label is persisted only for a signed pre-case consent decline with
+`case_id = NULL`.

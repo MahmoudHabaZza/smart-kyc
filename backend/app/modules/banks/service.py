@@ -17,6 +17,7 @@ from app.core.errors import AppError, ErrorCode
 from app.core.time import as_utc
 from app.modules.audit.service import record
 from app.modules.banks.models import Bank, BankApiKey
+from app.modules.delivery.ssrf import validate_callback_url_for_storage
 from app.modules.scoring.defaults import (
     DEFAULT_APPROVAL_THRESHOLD,
     DEFAULT_BIOMETRIC_THRESHOLDS,
@@ -77,7 +78,7 @@ async def create_bank(
         raise AppError(ErrorCode.INVALID_LANGUAGE, "Language must be 'ar' or 'en'.")
     urls = [validate_https_url(url, "allowed_redirect_urls") for url in allowed_redirect_urls or []]
     if callback_url is not None:
-        validate_https_url(callback_url, "callback_url")
+        validate_callback_url_for_storage(validate_https_url(callback_url, "callback_url"))
 
     bank = Bank(
         name=name,

@@ -24,7 +24,6 @@ from app.modules.client.correction import PersonalInfoCorrection
 from app.modules.client.validation import PersonalInfo, validate_personal_info
 from app.modules.consent.models import Consent
 from app.modules.consent.notices import CONSENT_NOTICE_VERSION, get_notice
-from app.modules.decisions.models import Decision
 from app.modules.sessions.models import SessionStatus, VerificationSession
 from app.modules.sessions.service import issue_launch_token
 from app.modules.sessions.state_machine import transition_session
@@ -224,7 +223,18 @@ async def record_consent(
         transition_session(entity, SessionStatus.CONSENTED)
         action = AuditAction.CONSENT_ACCEPTED
     else:
+        from app.modules.decisions.service import create_decision
+
         transition_session(entity, SessionStatus.CANCELLED_CONSENT_DECLINED)
+        await create_decision(
+            session,
+            bank_id=entity.bank_id,
+            outcome=DecisionOutcome.CANCELLED,
+            reason_codes=[ErrorCode.CONSENT_DECLINED.value],
+            breakdown={"notice_version": notice_version},
+            session_id=entity.id,
+            source=DecisionSource.AUTOMATED,
+        )
         action = AuditAction.CONSENT_DECLINED
     await session.flush()
     await record_request(
@@ -266,19 +276,19 @@ async def _recent_case_count(session: AsyncSession, blind: str, *, window_second
 async def _reject_for_national_id_limit(
     session: AsyncSession, *, entity: VerificationSession, request: Request, count: int
 ) -> None:
-    """Create an unsigned REJECTED decision without creating a case."""
+    """Create and sign a pre-case REJECTED decision without creating a case."""
+    from app.modules.decisions.service import create_decision
+
     transition_session(entity, SessionStatus.REJECTED)
-    decision = Decision(
+    await create_decision(
+        session,
         bank_id=entity.bank_id,
-        session_id=entity.id,
-        decision=DecisionOutcome.REJECTED,
-        reason_codes=["RETRY_LIMIT_EXCEEDED"],
+        outcome=DecisionOutcome.REJECTED,
+        reason_codes=[ErrorCode.RETRY_LIMIT_EXCEEDED.value],
         breakdown={"existing_cases": count},
+        session_id=entity.id,
         source=DecisionSource.AUTOMATED,
-        # TODO(later step): sign the decision and deliver it to bank.callback_url.
     )
-    session.add(decision)
-    await session.flush()
     await record_request(
         session,
         request,

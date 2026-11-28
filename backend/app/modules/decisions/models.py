@@ -11,8 +11,10 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Integer,
     LargeBinary,
     String,
+    Text,
     UniqueConstraint,
 )
 from sqlalchemy import Enum as SAEnum
@@ -35,9 +37,8 @@ class Decision(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
         UniqueConstraint("session_id", name="uq_decisions_session_id"),
     )
 
-    # TODO(later step): pre-case rejections have case_id = NULL and only a
-    # session_id; signing and bank callback delivery must resolve the bank and
-    # return target through that session instead of assuming a case exists.
+    # A pre-case rejection or cancellation has case_id = NULL; signing resolves
+    # the client reference and bank through the session_id instead.
     case_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("verification_cases.id", ondelete="CASCADE"), nullable=True
     )
@@ -52,9 +53,19 @@ class Decision(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
     reason_codes: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     # Full breakdown: stage scores, weights, thresholds, triggered hard rules.
     breakdown: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    # Step 11A: the canonical bytes and nonce are persisted with the signature
+    # so a bank can verify the exact payload it received, even after rotation.
+    payload: Mapped[str | None] = mapped_column(Text)
+    nonce: Mapped[str | None] = mapped_column(String(64))
     signature: Mapped[bytes | None] = mapped_column(LargeBinary)
     signature_algorithm: Mapped[str | None] = mapped_column(String(32))
+    signing_kid: Mapped[str | None] = mapped_column(String(64), index=True)
     signed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    signature_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    signature_next_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), index=True
+    )
+    signature_error_code: Mapped[str | None] = mapped_column(String(64))
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     source: Mapped[DecisionSource] = mapped_column(
         SAEnum(DecisionSource, values_callable=enum_db_values, name="decision_source"),

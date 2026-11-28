@@ -56,7 +56,6 @@ from app.modules.cases.models import (
     StageResult,
 )
 from app.modules.client.validation import normalize_name
-from app.modules.decisions.models import Decision
 from app.modules.scoring.defaults import validate_external_thresholds
 from app.modules.scoring.models import ScoringConfig
 from app.workers.hooks import enqueue_decision
@@ -218,7 +217,9 @@ async def _write_decision(
     reason_codes: tuple[str, ...],
     stage: StageType,
 ) -> None:
-    """Persist an unsigned decision for a terminal automated outcome."""
+    """Persist one terminal automated decision, signed when appropriate."""
+    from app.modules.decisions.service import create_decision
+
     telemetry = context.state.get("telemetry", {})
     breakdown: dict[str, object] = {
         "stage": stage.value,
@@ -228,18 +229,15 @@ async def _write_decision(
         for key in ("government_attempts", "blacklist_attempts"):
             if key in telemetry:
                 breakdown[key] = telemetry[key]
-    context.session.add(
-        Decision(
-            bank_id=context.bank_id,
-            case_id=context.case.id,
-            decision=outcome,
-            reason_codes=list(reason_codes),
-            breakdown=breakdown,
-            source=DecisionSource.AUTOMATED,
-            # Signing/callbacks belong to Step 10.
-        )
+    await create_decision(
+        context.session,
+        bank_id=context.bank_id,
+        outcome=outcome,
+        reason_codes=list(reason_codes),
+        breakdown=breakdown,
+        case_id=context.case.id,
+        source=DecisionSource.AUTOMATED,
     )
-    await context.session.flush()
 
 
 def _outcome(

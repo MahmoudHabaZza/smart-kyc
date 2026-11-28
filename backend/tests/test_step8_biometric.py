@@ -554,8 +554,9 @@ async def test_shared_counter_exhaustion_rejects_once(
                 await session.execute(select(Decision).where(Decision.case_id == case_id))
             ).scalar_one()
             assert decision.reason_codes[0] == ErrorCode.RETRY_LIMIT_EXCEEDED.value
-            assert decision.signature is None
-            assert decision.signed_at is None
+            assert decision.signature is not None
+            assert decision.payload is not None
+            assert decision.signed_at is not None
     actions = [row["action"] for row in await _audits(session_factory, case_id)]
     assert actions.count(AuditAction.RETRY_LIMIT_EXCEEDED.value) == 1
     blocked = _upload(api_client, token, _png_bytes())
@@ -597,7 +598,8 @@ async def test_third_borderline_liveness_attempt_rejects(
                 await session.execute(select(Decision).where(Decision.case_id == case_id))
             ).scalar_one()
             assert decision.reason_codes[0] == ErrorCode.RETRY_LIMIT_EXCEEDED.value
-            assert decision.signature is None
+            assert decision.signature is not None
+            assert decision.payload is not None
 
 
 async def test_new_selfie_restarts_entire_pipeline(

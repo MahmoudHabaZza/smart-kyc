@@ -306,8 +306,9 @@ async def test_three_invalid_selfies_reject_case_without_signature(
     assert count == 3
     assert decision is not None
     assert decision.reason_codes == ["RETRY_LIMIT_EXCEEDED"]
-    assert decision.signature is None
-    assert decision.signed_at is None
+    assert decision.signature is not None
+    assert decision.payload is not None
+    assert decision.signed_at is not None
     assert await _audit_count(session_factory, "retry_limit_exceeded") == 1
 
     blocked = _upload(api_client, token, _png_bytes())

@@ -1,0 +1,77 @@
+[
+  {
+    "name": "verified",
+    "payload": {
+      "version": 1,
+      "decision_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "client_reference": "client-123",
+      "bank_id": "33333333-3333-4333-8333-333333333333",
+      "decided_at": "2026-11-28T10:00:00.000000Z",
+      "issued_at": "2026-11-28T10:00:05.000000Z",
+      "expires_at": "2026-11-28T10:05:05.000000Z",
+      "nonce": "44444444-4444-4444-8444-444444444444",
+      "kid": "sk-6e12d8d8db07b7e5",
+      "outcome": "verified",
+      "summary": {
+        "id_document": false,
+        "biometric": false,
+        "automated_checks": false
+      }
+    },
+    "canonical_json": "{\"bank_id\":\"33333333-3333-4333-8333-333333333333\",\"client_reference\":\"client-123\",\"decided_at\":\"2026-11-28T10:00:00.000000Z\",\"decision_id\":\"11111111-1111-4111-8111-111111111111\",\"expires_at\":\"2026-11-28T10:05:05.000000Z\",\"issued_at\":\"2026-11-28T10:00:05.000000Z\",\"kid\":\"sk-6e12d8d8db07b7e5\",\"nonce\":\"44444444-4444-4444-8444-444444444444\",\"outcome\":\"verified\",\"session_id\":\"22222222-2222-4222-8222-222222222222\",\"summary\":{\"automated_checks\":false,\"biometric\":false,\"id_document\":false},\"version\":1}",
+    "signature_b64url": "lWfwCceFNhYJhgmnvyUFEboRks5kxJf3xdt2VU1sax1Sf55pOE5jsmEMGx_N65yL7Ukl6Ko8FYZIpNuO-uzHBg"
+  },
+  {
+    "name": "rejected",
+    "payload": {
+      "version": 1,
+      "decision_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "client_reference": "client-123",
+      "bank_id": "33333333-3333-4333-8333-333333333333",
+      "decided_at": "2026-11-28T10:00:00.000000Z",
+      "issued_at": "2026-11-28T10:00:05.000000Z",
+      "expires_at": "2026-11-28T10:05:05.000000Z",
+      "nonce": "44444444-4444-4444-8444-444444444444",
+      "kid": "sk-6e12d8d8db07b7e5",
+      "outcome": "rejected",
+      "summary": {
+        "id_document": true,
+        "biometric": true,
+        "automated_checks": true
+      },
+      "reason_codes": [
+        "BLACKLIST_MATCH"
+      ]
+    },
+    "canonical_json": "{\"bank_id\":\"33333333-3333-4333-8333-333333333333\",\"client_reference\":\"client-123\",\"decided_at\":\"2026-11-28T10:00:00.000000Z\",\"decision_id\":\"11111111-1111-4111-8111-111111111111\",\"expires_at\":\"2026-11-28T10:05:05.000000Z\",\"issued_at\":\"2026-11-28T10:00:05.000000Z\",\"kid\":\"sk-6e12d8d8db07b7e5\",\"nonce\":\"44444444-4444-4444-8444-444444444444\",\"outcome\":\"rejected\",\"reason_codes\":[\"BLACKLIST_MATCH\"],\"session_id\":\"22222222-2222-4222-8222-222222222222\",\"summary\":{\"automated_checks\":true,\"biometric\":true,\"id_document\":true},\"version\":1}",
+    "signature_b64url": "xkorQl3qHSkYO-qstTAxKwt5Y3Qt3uJ__Rl_x8WcifEaO6Et-qVj6sEfe4ZNDQ5sDM_ClDeflVhFKu5l8mIJBg"
+  },
+  {
+    "name": "cancelled",
+    "payload": {
+      "version": 1,
+      "decision_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "client_reference": "client-123",
+      "bank_id": "33333333-3333-4333-8333-333333333333",
+      "decided_at": "2026-11-28T10:00:00.000000Z",
+      "issued_at": "2026-11-28T10:00:05.000000Z",
+      "expires_at": "2026-11-28T10:05:05.000000Z",
+      "nonce": "44444444-4444-4444-8444-444444444444",
+      "kid": "sk-6e12d8d8db07b7e5",
+      "outcome": "cancelled",
+      "summary": {
+        "id_document": true,
+        "biometric": true,
+        "automated_checks": true
+      },
+      "reason_codes": [
+        "CONSENT_DECLINED"
+      ]
+    },
+    "canonical_json": "{\"bank_id\":\"33333333-3333-4333-8333-333333333333\",\"client_reference\":\"client-123\",\"decided_at\":\"2026-11-28T10:00:00.000000Z\",\"decision_id\":\"11111111-1111-4111-8111-111111111111\",\"expires_at\":\"2026-11-28T10:05:05.000000Z\",\"issued_at\":\"2026-11-28T10:00:05.000000Z\",\"kid\":\"sk-6e12d8d8db07b7e5\",\"nonce\":\"44444444-4444-4444-8444-444444444444\",\"outcome\":\"cancelled\",\"reason_codes\":[\"CONSENT_DECLINED\"],\"session_id\":\"22222222-2222-4222-8222-222222222222\",\"summary\":{\"automated_checks\":true,\"biometric\":true,\"id_document\":true},\"version\":1}",
+    "signature_b64url": "P8s4OFWtaAWWFqcJr5MdUiVuYSMp_Pr68X0SlZxqeTliui_gd16CmLgNZmgxcZxjk2_u6SQ79AaVeliVcdM-Bw"
+  }
+]

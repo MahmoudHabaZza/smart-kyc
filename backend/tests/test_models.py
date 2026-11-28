@@ -27,6 +27,7 @@ EXPECTED_TENANT_TABLES = {
     "stage_results",
     "documents",
     "decisions",
+    "decision_deliveries",
     "scoring_configs",
     "score_evaluations",
     "biometric_thresholds",

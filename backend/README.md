@@ -2,9 +2,10 @@
 
 AI-powered remote identity verification for banks (Egyptian national ID).
 This repository is developed **one step per commit**; the current state is
-**Step 10: deterministic scoring and final decision engine**.
-Automated checks and the decision are backend-triggered only. Decision signing,
-bank callbacks and reviewer APIs are still not implemented.
+**Step 11A: signed decisions and the bank delivery outbox**.
+Automated checks and the decision are backend-triggered only. Terminal decisions
+are signed with Ed25519, delivered through a durable outbox and can be pulled by
+the bank; reviewer APIs and the mock bank service are still out of scope.
 
 ## What exists today
 
@@ -49,13 +50,18 @@ bank callbacks and reviewer APIs are still not implemented.
   pass now hands off to Step 9 in the same transaction.
 - Step 9 automated checks: ordered completeness, blacklist and government
   stages with deterministic mock services, fail-safe routing and a real
-  post-commit dispatch to the `default` queue. Unsigned decisions are written
-  for Step 9 hard rejections; the clean result hands off to Step 10.
+  post-commit dispatch to the `default` queue. Hard rejections create terminal
+  decisions that are signed and queued by Step 11A; the clean result hands off
+  to Step 10.
 - Step 10 decision engine: pure deterministic scoring, tenant-owned weights and
-  floors, one PII-free `score_evaluations` row per case, an unsigned `Decision`
-  only for `VERIFIED`, watchdog coverage for `decision_in_progress`, and a
-  log-only delivery hook. A low score, bad config or engine error never
+  floors, one PII-free `score_evaluations` row per case and watchdog coverage for
+  `decision_in_progress`. A low score, bad config or engine error never
   auto-approves and never rejects by itself; all route to manual review.
+- Step 11A signed delivery: every terminal `VERIFIED`, `REJECTED` or `CANCELLED`
+  decision carries a versioned, PII-free canonical payload and Ed25519
+  signature; one durable tenant-scoped outbox row retries public HTTPS callbacks
+  with SSRF pinning. Banks pull decisions by session, and clients receive only
+  a signed-status redirect. Manual-review decisions remain unsigned.
 - Docker Compose stack: `api`, `worker`, `ai_worker`, `beat`, `postgres`,
   `redis`.
 - pytest, ruff, mypy and pre-commit configuration.
@@ -81,6 +87,9 @@ backend/
       documents/           internal tenant/role-controlled document access
       cases/               case state machine and retry counters
       scoring/             ID/biometric/external thresholds and the Step 10 engine
+      decisions/           canonical signing, terminal decisions and bank pull
+      signing/             Ed25519 key ring, JWKS, payload and operator CLI
+      delivery/            authenticated callback outbox and SSRF guards
       review/ ...          remaining domain modules
     ai/                   provider interfaces, mocks, wrapper, registry, CLI
     external/             mock government/blacklist clients, wrapper, scenarios, CLI
@@ -135,9 +144,10 @@ local development database, Redis and uploaded-document data.
 ### Security keys and startup
 
 `ENCRYPTION_KEYS`, `ENCRYPTION_ACTIVE_KEY_VERSION`, `STORAGE_MASTER_KEYS`,
-`STORAGE_ACTIVE_KEY_VERSION`, `BLIND_INDEX_KEY` and `AUDIT_HMAC_KEY` have no
-defaults in application code. `app.main` resolves `Settings` at import time, so
-a missing key fails startup in every environment; staging and production also
+`STORAGE_ACTIVE_KEY_VERSION`, `BLIND_INDEX_KEY`, `AUDIT_HMAC_KEY` and (outside
+development) `SIGNING_KEYS`/`SIGNING_ACTIVE_KID` have no usable defaults in
+application code. `app.main` resolves `Settings` at import time, so a missing
+key fails startup in every environment; staging and production also
 reject placeholder values and wildcard CORS origins. `STORAGE_MASTER_KEYS` is
 dedicated to wrapping random per-file data keys and must differ from the PII,
 HMAC and JWT secrets. Rotate it by adding a new version and switching
@@ -146,6 +156,14 @@ HMAC and JWT secrets. Rotate it by adding a new version and switching
 blind indexes (which the abuse counter uses) — there is no separate
 `NATIONAL_ID_HMAC_KEY` setting — and it must differ from the AES encryption keys
 and the audit HMAC key. Tests use synthetic values under `ENVIRONMENT=testing`.
+
+`SIGNING_KEYS` is a JSON map of `kid` → base64url-encoded raw 32-byte Ed25519
+private key. Generate one with
+`python -m app.modules.signing.cli generate --kid <kid>` and inspect the public
+ring with `python -m app.modules.signing.cli show`. Only `SIGNING_ACTIVE_KID`
+signs new payloads; retired kids remain published at `GET /.well-known/ekyc-keys`
+so old signatures stay verifiable. No usable key is hard-coded in application
+code, and development-only example keys must be replaced before deployment.
 
 ### AI providers and pipeline (Step 6)
 
@@ -266,15 +284,22 @@ Endpoints (full contract, curl flow and error codes in
   bank's allow-list.
 - `POST /client/session/redeem` — single-use, atomic launch-token redemption in
   exchange for a short-lived client JWT.
+- `GET /.well-known/ekyc-keys` — public JWKS for banks verifying signed
+  decisions (no credentials needed).
+- `GET /bank/sessions/{session_id}/decision` — bank API key; returns an
+  unexpired signed decision with its canonical payload, kid and signature.
 - `GET /client/session`, `GET /client/consent-notice`, `POST /client/consent`,
   `POST /client/personal-info` — client JWT flow; consent decisions are final
   and idempotent, personal information is encrypted and the case is created in
-  one transaction. `GET /client/session` also returns the current step,
+  one transaction. A declined consent writes a pre-case `CANCELLED` decision.
+  `GET /client/session` also returns the current step,
   `file_upload` attempts remaining, whether an ID document is present, its
   version and the latest stable error codes. For Step 9 it exposes only
   `automated_current_stage` (a `StageType` value) plus the generic
   `verification_outcome` (`NONE`, `VERIFICATION_REJECTED`, `PENDING_REVIEW`);
   screening statuses, reason codes, list/match types and PII stay server-side.
+- `GET /client/session/redirect` — client JWT; `303` to the exact registered
+  `return_url` with only `decision_id`, `status`, `signature` and `kid`.
 - `POST /client/id-document` — client JWT and one multipart `file` field;
   validates and encrypts the ID front, stores only opaque metadata and moves
   the case to `id_verification_in_progress`.
@@ -309,8 +334,8 @@ curl -s -X POST http://localhost:8000/client/id-document \
 Invalid files return `INVALID_FILE` with
 `details.reason_code` (for example `FILE_UNSUPPORTED_FORMAT`) and
 `details.attempts_remaining`. Invalid uploads consume only the `file_upload`
-retry counter; the third failure rejects the case and session, stores an
-unsigned `Decision` with `RETRY_LIMIT_EXCEEDED` and audits it. A repeated image
+retry counter; the third failure rejects the case and session, stores a signed
+`Decision` with `RETRY_LIMIT_EXCEEDED` and audits it. A repeated image
 is reported via `duplicate_document_hash` only when another case of the **same
 bank** has the same normalised hash; other banks' cases never match.
 
@@ -327,12 +352,11 @@ reviewer HTTP endpoint yet. `enqueue_id_verification(case_id)` still sets
 ## Biometric verification (Step 8)
 
 One encrypted selfie serves both passive liveness and ID-portrait face match.
-The Step 8 gates themselves are unchanged; government/blacklist checks, the
-scoring engine and the final decision belong to later steps. A clean pass still
-sets `BIOMETRIC_VERIFICATION_PASSED`, then moves to
+The Step 8 gates themselves are unchanged; a clean pass still sets
+`BIOMETRIC_VERIFICATION_PASSED`, then moves to
 `AUTOMATED_VERIFICATION_IN_PROGRESS` in the same transaction and queues Step 9
-after commit. There is no Step 10 final decision engine or signing in this
-repository yet.
+after commit. The backend-triggered Step 9/10/11A chain then signs any terminal
+decision.
 
 ### Endpoints
 
@@ -378,7 +402,7 @@ an invalid image. Attempt 7 returns `409 TOTAL_UPLOAD_LIMIT_EXCEEDED`, is
 audited with biometric metadata and is committed before refusal. Invalid files
 return `INVALID_FILE` with `details.reason_code` from `FileErrorCode` and
 `details.attempts_remaining`, and consume only `selfie_upload`. Three invalid
-uploads reject the case and session with an unsigned `Decision` carrying
+uploads reject the case and session with a signed `Decision` carrying
 `RETRY_LIMIT_EXCEEDED`. `duplicate_selfie_hash` compares other cases in the
 same bank only; `selfie_equals_id_image` compares the active `ID_FRONT`/
 `ID_PORTRAIT` checksum. Both are flag-only and stored in stage indicators.
@@ -414,7 +438,7 @@ it never falls back to defaults or silently passes a case.
 Routing is fail-safe: definite low/suspicious results request a new selfie
 (`RESUBMISSION_REQUIRED` with resubmission group `biometric`), REVIEW/
 borderline/ambiguous results go to `PENDING_MANUAL_REVIEW`, exhausted retry
-stages reject with an unsigned `Decision`, and provider `ERROR`/timeout at any
+stages reject with a signed `Decision`, and provider `ERROR`/timeout at any
 stage goes to `PENDING_MANUAL_REVIEW` with `AI_PROCESSING_FAILURE` — never to
 PASS. Audit events are `biometric_started`, `selfie_document_uploaded`, `selfie_document_rejected_invalid`,
 `selfie_document_superseded`, `biometric_total_upload_limit_exceeded`,
@@ -432,8 +456,8 @@ No new client endpoint starts these checks. A clean `biometric_result` moves the
 case to `automated_verification_in_progress` and the after-commit hook enqueues
 `run_automated_verification` on the `default` queue (only `bank_id` and `case_id`
 as strings). The watchdog also rediscovers that in-progress status. The final
-`enqueue_decision` hook is still log-only; there is no Step 10 decision engine,
-signature, callback or reviewer API.
+`enqueue_decision` hook dispatches Step 10; Step 11A then signs and delivers
+terminal decisions. Reviewer APIs remain out of scope.
 
 `AUTOMATED_VERIFICATION_STAGES` runs in this fixed order:
 
@@ -503,7 +527,7 @@ fallback.
 | Registry permanent/invalid response | `pending_manual_review` with `GOV_VERIFICATION_FAILED` |
 | Registry `NOT_FOUND` | `pending_manual_review` with `GOV_RECORD_NOT_FOUND` |
 | Registry identity mismatch | `pending_manual_review` with `GOV_IDENTITY_MISMATCH`; only field names such as `full_name` are stored |
-| All four stages pass | `automated_checks_passed`; `enqueue_decision` only logs |
+| All four stages pass | `automated_checks_passed`; `enqueue_decision` dispatches Step 10 |
 
 A future reviewer must not approve a case unless `blacklist_status == clear`;
 that is a forward constraint for Step 12, not an implemented manual-review API.
@@ -515,6 +539,49 @@ screening statuses, list/match types, similarity scores, names, addresses or
 national IDs. Stage results, audit rows, decisions and logs likewise carry only
 identifiers, stage names, stable codes, counts, field/list/match-type labels and
 the non-PII `name_similarity` ratio - never field values.
+
+## Signed decisions and delivery (Step 11A)
+
+Every terminal `Decision` (`verified`, `rejected` or `cancelled`) is signed in
+the same transaction that persists it and creates its outbox row. Signing uses
+Ed25519 and a canonical JSON payload with sorted keys, no whitespace, UTF-8 and
+microsecond UTC timestamps ending in `Z`. The version-1 payload contains only
+`version`, `decision_id`, `session_id`, `client_reference`, `bank_id`, `outcome`,
+`decided_at`, `issued_at`, `expires_at`, `nonce`, `kid`, `summary`, plus
+`reason_codes` for `rejected`/`cancelled`. No score, threshold, PII or image is
+ever signed or disclosed to the applicant. `decision_ttl_seconds` (300) bounds
+replay by both the bank pull and the delivery worker.
+
+`create_decision` is idempotent per case/session. A signing failure for
+`verified` downgrades to `pending_manual_review` with `SIGNATURE_FAILURE` and no
+delivery; `rejected`/`cancelled` keep their outcome and retry up to
+`SIGNATURE_MAX_RETRIES` with bounded jitter, then audit
+`signature_failed_persistent`. A signed decision row is immutable at the
+database level; only delivery bookkeeping columns remain mutable. Manual-review
+and resubmission decisions stay unsigned. Consent decline writes a pre-case
+`cancelled` decision with `CONSENT_DECLINED` and `case_id = NULL`.
+
+One tenant-scoped `decision_deliveries` row uses a deterministic UUID derived
+from the decision id. Statuses are `pending`, `processing`, `sent`, `failed`,
+`permanent_failure` and `expired`. A bank without a callback URL gets a
+`permanent_failure` row with `CALLBACK_URL_MISSING`. The POST sends the raw
+canonical JSON with `Content-Type: application/json` and
+`X-EKYC-Decision-Id`, `X-EKYC-Kid`, `X-EKYC-Signature`, `X-EKYC-Nonce`; redirects
+are never followed. Only 2xx is success: 408/429 and transport errors retry
+with exponential backoff, redirects and most 4xx are permanent, and
+`delivery_max_age_seconds` (86400) expires stale rows. Callback URLs are
+validated when stored and resolved again immediately before each send; only
+public IP literals are dialled, with the original `Host` and TLS SNI preserved.
+`CALLBACK_ALLOW_PRIVATE_HOSTS=true` is a development-only mock-receiver escape
+hatch.
+
+A bank app pulls `GET /bank/sessions/{session_id}/decision` with its API key and
+verifies `payload` against `signature`, `kid` and the published JWKS. An
+unavailable, unsigned or expired decision returns `DECISION_NOT_AVAILABLE`.
+Applicants call `GET /client/session/redirect` with their client JWT and receive
+a `303` to the exact registered `return_url` carrying only `decision_id`,
+`status`, `signature` and `kid`. Blacklist, government, scoring and reason-code
+details never enter the redirect or any client response.
 
 ## Audit log
 
@@ -582,16 +649,19 @@ Step 9: `automated_verification_started`, `completeness_passed`,
 `ai.pipeline.noop` and watchdog events are still emitted.
 
 Step 10: `decision_started`, `decision_scored`, `decision_verified`,
-`decision_manual_review` and `decision_delivery_queued`. The Step 10 progress
-report used UPPERCASE enum member labels, but the values persisted in
-`audit_logs.action` and accepted by `GET /audit/logs?action=...` are the exact
-lowercase snake_case strings above (namespaced values such as
-`ai.stage.started` use lowercase dot-separated snake_case segments). A test
-fails if any `AuditAction` constant breaks that convention.
+`decision_manual_review` and `decision_delivery_queued`. Step 11A adds
+`decision_signed`, `signature_failed`, `signature_failed_persistent`,
+`decision_delivered`, `decision_delivery_failed`,
+`decision_delivery_permanent_failure`, `decision_delivery_expired`,
+`decision_pulled` and `client_redirect_issued`. The progress reports used
+UPPERCASE enum member labels, but the values persisted in `audit_logs.action`
+and accepted by `GET /audit/logs?action=...` are the exact lowercase snake_case
+strings above (namespaced values such as `ai.stage.started` use lowercase
+dot-separated snake_case segments). A test fails if any `AuditAction` constant
+breaks that convention.
 
 Actions planned for later steps (documented now so we do not invent ad-hoc
-strings): `decision.issued`, `manual_review.opened`, `manual_review.submitted`,
-`callback.sent`, `callback.failed`.
+strings): `manual_review.opened` and `manual_review.submitted`.
 
 ## Data ownership
 
@@ -634,6 +704,12 @@ use `EXTERNAL_SCENARIO_INVALID`; bad bank config uses
 `EXTERNAL_THRESHOLDS_INVALID`. These reason codes never appear in client
 responses; only the generic `verification_outcome` does.
 
+Step 11A adds internal signing/reason codes `CONSENT_DECLINED`,
+`SIGNATURE_FAILURE`, `SIGNATURE_FAILED_PERSISTENT`, `DECISION_NOT_AVAILABLE`,
+`CALLBACK_URL_MISSING` and `CALLBACK_UNSAFE`. `DECISION_NOT_AVAILABLE` is the
+bank-facing 404 for an unavailable, unsigned or expired decision; the rest stay
+in decisions, the outbox and audit metadata.
+
 ## Roadmap
 
 1. Step 1 — scaffolding, health check, tooling.
@@ -645,9 +721,10 @@ responses; only the generic `verification_outcome` does.
 6. AI interfaces, deterministic mocks and the Celery pipeline framework.
 7. ID verification stage with retry counters.
 8. Mock-only biometric stage (single selfie).
-9. **Step 9 (current)** — automated completeness, mock blacklist and mock
-   government checks; backend-triggered only, no final decision.
-10. Scoring and decision engine (not implemented).
-11. Signed decisions, bank callback and mock bank client.
+9. Automated completeness, mock blacklist and mock government checks.
+10. Deterministic scoring and final decision engine.
+11. Signed decisions and bank delivery: **Step 11A (current)** — Ed25519
+   signatures, outbox, bank pull and client redirect; 11B — mock bank
+   service/docs.
 12. Manual review APIs and reviewer notifications.
 13. Admin/auditor APIs, seed script, retention job and final docs.

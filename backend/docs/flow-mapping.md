@@ -1,10 +1,11 @@
-# Flow mapping (Step 10: bank app → client → ID upload → biometric selfie → automated checks → decision → default queue)
+# Flow mapping (Step 11A: bank app → client → ID upload → biometric selfie → automated checks → signed decision → bank/client hand-off)
 
 This document is the contract between the frontend, the bank's own app and the
 backend. Status names and DB values are also listed in `docs/status-mapping.md`.
 Step 9 adds backend-triggered completeness, mock blacklist and mock government
-checks; Step 10 adds the deterministic scoring/decision engine. Signing, bank
-callbacks and manual-review APIs are still not implemented.
+checks; Step 10 adds deterministic scoring; Step 11A signs terminal decisions,
+delivers them through an authenticated outbox and exposes bank pull plus client
+redirect. Manual-review APIs and the mock bank service are still not implemented.
 
 ## Actors and credentials
 
@@ -23,6 +24,9 @@ stored only as SHA-256 hashes; the raw key is printed once by the CLI.
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
 | `POST` | `/bank/sessions` | Bank API key | Create a session, or reissue a launch token for an open `client_reference` |
+| `GET` | `/.well-known/ekyc-keys` | None | Published Ed25519 public JWKS for signature verification |
+| `GET` | `/bank/sessions/{session_id}/decision` | Bank API key | Pull one unexpired signed decision with canonical payload and signature |
+| `GET` | `/client/session/redirect` | Client JWT | `303` to the registered `return_url` with only a signed-status envelope |
 | `POST` | `/client/session/redeem` | None (public, IP-limited) | Atomically consume a single-use launch token and issue a client JWT |
 | `GET` | `/client/session` | Client JWT | Poll session/case status, current step, retry counters, ID/biometric progress, `automated_current_stage`, generic `verification_outcome`, upload totals, `required_action` and stable error codes |
 | `GET` | `/client/consent-notice?lang=ar` (or `en`) | None | Return the current versioned notice and its content hash |
@@ -115,8 +119,9 @@ Abuse limit: at most `NATIONAL_ID_MAX_CASES` cases per national ID **per bank**
 within `NATIONAL_ID_WINDOW_SECONDS`. The count matches the keyed blind index in
 the active tenant scope; attempts made by other banks never contribute and no
 cross-bank counter exists. When exceeded, no case is created; instead the
-session becomes `rejected` and an **unsigned** `Decision` is stored with
-`session_id` and `case_id = NULL`. Signing and delivery are later steps.
+session becomes `rejected` and a **signed** `Decision` is stored with
+`session_id` and `case_id = NULL`; the bank callback is queued in the same
+transaction.
 
 ## ID document upload (Step 5)
 
@@ -135,7 +140,7 @@ Invalid uploads return `INVALID_FILE` with a stable `details.reason_code` from
 decremented; other stage counters are untouched. The first invalid upload from
 `ready_for_id_verification` moves the case to `resubmission_required`; a later
 invalid upload stays there. The third failure rejects the case and session,
-stores an unsigned `Decision` with reason `RETRY_LIMIT_EXCEEDED`, and audits
+stores a signed `Decision` with reason `RETRY_LIMIT_EXCEEDED`, and audits
 both the invalid upload and the rejection. The client JWT is rejected on later
 client requests because the session is terminal.
 
@@ -199,7 +204,7 @@ metadata-free JPEG is stored under an opaque key with envelope encryption.
 
 - Invalid files return `INVALID_FILE` with `reason_code` from `FileErrorCode`
   and `attempts_remaining`; they consume only `selfie_upload`. Three failures
-  reject the case and session, store an unsigned `Decision` with
+  reject the case and session, store a signed `Decision` with
   `RETRY_LIMIT_EXCEEDED` and audit it.
 - `MAX_TOTAL_SELFIE_UPLOADS=6` counts every attempt reaching the service,
   invalid attempts included. The seventh attempt returns
@@ -234,7 +239,7 @@ metadata-free JPEG is stored under an opaque key with envelope encryption.
 
 Each counter allows `MAX_STAGE_ATTEMPTS=3`. Liveness and face match deliberately
 share `liveness_face_match`; a new selfie restarts all four stages. Exhausted
-retries reject directly with an unsigned `Decision` whose reasons include
+retries reject directly with a signed `Decision` whose reasons include
 `RETRY_LIMIT_EXCEEDED`. Every other non-clean outcome is
 `PENDING_MANUAL_REVIEW`, including provider `ERROR`/timeout, which always adds
 `AI_PROCESSING_FAILURE`. A reviewer may resume a biometric review through
@@ -293,8 +298,8 @@ published by the Step 8 after-commit hook with only `bank_id` and `case_id` as
 strings, routed to the `default` queue (I/O-bound, unlike the `ai` queue).
 `AUTOMATED_VERIFICATION_IN_PROGRESS` is also in the watchdog's redispatch set.
 A clean run finishes at `AUTOMATED_CHECKS_PASSED` and calls `enqueue_decision`
-after commit, which now dispatches Step 10 to the `default` queue. Signing,
-callback and manual-review APIs remain unimplemented.
+after commit, which dispatches Step 10 to the `default` queue. Step 11A then
+signs and delivers terminal decisions; manual-review APIs remain unimplemented.
 
 `AUTOMATED_VERIFICATION_STAGES` is fixed: `completeness_check` →
 `blacklist_screening` → `government_check` → `automated_checks_result`. These
@@ -400,11 +405,10 @@ is gates → incomplete evidence → floors → fixed risk labels → low overal
 unexpected engine error is `AI_PROCESSING_FAILURE`; neither auto-approves.
 Full internal rules and persisted evidence are in `docs/scoring.md`.
 
-One PII-free `score_evaluations` row is written once per decided case. A
-`Decision` row is written only for `verified`, unsigned and with
-`source=automated`; the linked session becomes `completed`, and
-`enqueue_decision_delivery(case_id)` is queued after commit but remains log-only
-until the signing/callback step. Audits use `decision_started`,
+One PII-free `score_evaluations` row is written once per decided case. The
+decision task creates a signed `Decision` for `verified` with
+`source=automated`; the linked session becomes `completed`, and the Step 11A
+outbox row is queued after commit. Audits use `decision_started`,
 `decision_scored`, `decision_verified`, `decision_manual_review` and
 `decision_delivery_queued`.
 
@@ -415,6 +419,40 @@ risk labels, weights, thresholds, gate statuses or a breakdown. The dev smoke
 script exposes an internal breakdown only in its printed JSON and accepts
 `--expect verified|pending_manual_review|rejected`, `--approval-threshold` and
 `--ai-scenario` for disposable smoke banks.
+
+## Signed decisions and bank/client hand-off (Step 11A)
+
+Terminal outcomes are `verified`, `rejected` and the new pre-case `cancelled`;
+`pending_manual_review` and `resubmission_required` remain unsigned. A signed
+row is immutable in PostgreSQL and SQLite tests. Its canonical version-1 JSON
+is sorted, compact UTF-8 with microsecond UTC timestamps ending in `Z`, and
+contains only ids, outcome, timestamps, nonce, kid, three boolean evidence flags
+and (for `rejected`/`cancelled`) reason codes. It exposes no score, threshold,
+PII or image. `decision_ttl_seconds` (300) bounds replay. Envelope details are
+in `README.md`; public keys are at `GET /.well-known/ekyc-keys`.
+
+Signing happens before the transaction commits. A `verified` row whose signing
+fails becomes `pending_manual_review` with `SIGNATURE_FAILURE`; `rejected` and
+`cancelled` retain their outcome and retry with bounded backoff, ending with
+`signature_failed_persistent`. Every signed decision gets one deterministic
+tenant-scoped outbox row. The callback POST sends raw canonical JSON with the
+decision id, kid, signature and nonce headers; redirects are not followed. Only
+2xx succeeds, 408/429 and transport errors retry, redirects/most 4xx are
+permanent, and stale rows expire after `delivery_max_age_seconds`. Storage-time
+and send-time SSRF checks resolve public IPs, pin the connection and preserve
+the original `Host`/TLS SNI; a missing callback URL is a permanent failure with
+`CALLBACK_URL_MISSING`.
+
+The bank pulls `GET /bank/sessions/{session_id}/decision` under its API key and
+independently verifies `{payload, signature, kid, algorithm}` against the JWKS.
+Unavailable, unsigned or expired decisions return `DECISION_NOT_AVAILABLE`. The
+applicant calls `GET /client/session/redirect` under the client JWT and receives
+a `303` to the exact registered `return_url` with only `decision_id`, `status`,
+`signature` and `kid`; no internal reason, screening result or score is
+disclosed. Audits use `decision_signed`, `signature_failed`,
+`signature_failed_persistent`, `decision_delivered`, `decision_delivery_failed`,
+`decision_delivery_permanent_failure`, `decision_delivery_expired`,
+`decision_pulled` and `client_redirect_issued`.
 
 ## AI pipeline dispatch (Step 6)
 
@@ -500,8 +538,12 @@ Generic `ai.stage.*`, `ai.pipeline.noop` and watchdog actions are reused; Step 9
 metadata contains no personal data.
 
 Step 10: `decision_started`, `decision_scored`, `decision_verified`,
-`decision_manual_review` and `decision_delivery_queued`. Metadata contains only
-outcomes, scores, stable codes, labels and the queue/transport name.
+`decision_manual_review` and `decision_delivery_queued`. Step 11A adds
+`decision_signed`, `signature_failed`, `signature_failed_persistent`,
+`decision_delivered`, `decision_delivery_failed`,
+`decision_delivery_permanent_failure`, `decision_delivery_expired`,
+`decision_pulled` and `client_redirect_issued`. Metadata contains only
+outcomes, scores, stable codes, labels, ids and the queue/transport name.
 
 Metadata contains identifiers, version/key-version labels, status/reason codes,
 notice version/hash and language only — never PII, filenames or secrets. The
@@ -573,4 +615,10 @@ curl -s http://localhost:8000/client/session -H "Authorization: Bearer <client-j
 # 11. After the backend-triggered decision, poll again. A clean result is only
 #     verification_outcome = "VERIFIED"; scores and reasons stay internal.
 curl -s http://localhost:8000/client/session -H "Authorization: Bearer <client-jwt>"
+
+# 12. The bank app pulls the signed decision; the applicant is redirected to
+#     the registered return URL with only the opaque signed-status envelope.
+curl -s http://localhost:8000/bank/sessions/<session-id>/decision -H "X-API-Key: <raw-key>"
+curl -s -o /dev/null -D - http://localhost:8000/client/session/redirect \
+  -H "Authorization: Bearer <client-jwt>"
 ```

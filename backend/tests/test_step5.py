@@ -244,7 +244,7 @@ def test_duplicate_hash_is_per_bank_not_cross_bank(
     assert other_bank.json()["duplicate_document_hash"] is False
 
 
-async def test_third_invalid_upload_rejects_case_and_stores_unsigned_decision(
+async def test_third_invalid_upload_rejects_case_and_stores_signed_decision(
     api_client: TestClient,
     bank_api_keys: dict[str, str],
     seeded: dict[str, Any],
@@ -279,8 +279,9 @@ async def test_third_invalid_upload_rejects_case_and_stores_unsigned_decision(
             ).scalar_one()
             assert decision.decision is DecisionOutcome.REJECTED
             assert decision.reason_codes == ["RETRY_LIMIT_EXCEEDED"]
-            assert decision.signature is None
-            assert decision.signed_at is None
+            assert decision.signature is not None
+            assert decision.payload is not None
+            assert decision.signed_at is not None
 
         with platform_scope():
             actions = (await session.execute(select(AuditLog.action))).scalars().all()

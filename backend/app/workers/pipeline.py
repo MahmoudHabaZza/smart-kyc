@@ -39,7 +39,6 @@ from app.modules.cases.service import (
     register_failure,
     transition_case_status,
 )
-from app.modules.decisions.models import Decision
 from app.storage.service import EncryptedFileStore
 from app.workers.hooks import enqueue_automated_verification
 
@@ -716,19 +715,18 @@ class PipelineRunner:
         attempt_number: int,
         failure_codes: Sequence[str],
     ) -> None:
-        """Write the unsigned Decision for an exhausted biometric retry stage."""
-        session.add(
-            Decision(
-                bank_id=bank_id,
-                case_id=case.id,
-                decision=DecisionOutcome.REJECTED,
-                reason_codes=[ErrorCode.RETRY_LIMIT_EXCEEDED.value, *failure_codes],
-                breakdown={"stage": stage.value, "attempts": attempt_number},
-                source=DecisionSource.AUTOMATED,
-                # Signing and callback delivery belong to a later step.
-            )
+        """Write and sign the Decision for an exhausted biometric retry stage."""
+        from app.modules.decisions.service import create_decision
+
+        await create_decision(
+            session,
+            bank_id=bank_id,
+            outcome=DecisionOutcome.REJECTED,
+            reason_codes=[ErrorCode.RETRY_LIMIT_EXCEEDED.value, *failure_codes],
+            breakdown={"stage": stage.value, "attempts": attempt_number},
+            case_id=case.id,
+            source=DecisionSource.AUTOMATED,
         )
-        await session.flush()
         await PipelineRunner._audit_case(
             session,
             action=AuditAction.RETRY_LIMIT_EXCEEDED,

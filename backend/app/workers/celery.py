@@ -8,6 +8,7 @@ from celery.signals import worker_ready
 from app.ai.registry import warm_up_providers
 from app.core.config import get_settings
 from app.db import models as _models  # noqa: F401  # registers every ORM table for workers
+from app.modules.signing.keys import warm_up_signing_keys
 
 settings = get_settings()
 
@@ -54,11 +55,20 @@ celery_app.conf.update(
             "task": "app.workers.tasks.redispatch_stuck_cases",
             "schedule": settings.stuck_case_scan_seconds,
         },
+        "retry-pending-signatures": {
+            "task": "app.workers.tasks.retry_pending_signatures",
+            "schedule": settings.delivery_scan_seconds,
+        },
+        "deliver-due-decisions": {
+            "task": "app.workers.tasks.deliver_due_decisions",
+            "schedule": settings.delivery_scan_seconds,
+        },
     },
 )
 
 
 @worker_ready.connect
-def _warm_up_ai_providers(**_kwargs: object) -> None:
-    """Load and cache provider state once when each worker process starts."""
+def _warm_up_worker_state(**_kwargs: object) -> None:
+    """Load cached provider and signing state once per worker process."""
     warm_up_providers()
+    warm_up_signing_keys()
