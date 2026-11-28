@@ -24,7 +24,7 @@ DEFAULT_APPROVAL_THRESHOLD: float = 0.80
 # Minimum component score for an automated verification. These are independent
 # of the stage gates in ``id_thresholds``/``biometric_thresholds``: a stage may
 # pass its gate yet still be too weak for an unattended decision.
-DEFAULT_DECISION_THRESHOLDS: dict[str, object] = {
+DEFAULT_DECISION_THRESHOLDS: dict[str, dict[str, float]] = {
     "component_floors": {
         "image_quality": 0.70,
         "ocr_confidence": 0.70,

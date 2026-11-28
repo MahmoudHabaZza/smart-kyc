@@ -41,7 +41,9 @@ class ScoreEvaluation(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
     __tablename__ = "score_evaluations"
     __table_args__ = (
         UniqueConstraint("case_id", name="uq_score_evaluations_case_id"),
-        CheckConstraint("overall_score >= 0 AND overall_score <= 1", name="ck_score_evaluation_range"),
+        CheckConstraint(
+            "overall_score >= 0 AND overall_score <= 1", name="ck_score_evaluation_range"
+        ),
     )
 
     case_id: Mapped[uuid.UUID] = mapped_column(
