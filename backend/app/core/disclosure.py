@@ -13,7 +13,23 @@ from typing import Any
 
 AUTOMATED_CLIENT_STAGE = "automated_checks"
 
-FORBIDDEN_CLIENT_TERMS = ("blacklist", "government", "gov", "screening", "watchlist")
+# Step 9.1b forbids tipping off the automated checks; Step 10 adds the scoring
+# breakdown to the same boundary so a VERIFIED/PENDING_REVIEW response cannot
+# reveal how the decision was reached.
+FORBIDDEN_CLIENT_TERMS = (
+    "blacklist",
+    "government",
+    "gov",
+    "screening",
+    "watchlist",
+    "score",
+    "reason",
+    "indicator",
+    "weight",
+    "threshold",
+    "risk",
+    "breakdown",
+)
 
 # Underscores are separators for internal codes, so use explicit alphanumeric
 # boundaries instead of ``\\b``. This catches ``blacklist_screening`` and

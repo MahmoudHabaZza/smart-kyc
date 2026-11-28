@@ -119,7 +119,9 @@ class SessionStatusResponse(BaseModel):
     # All automated checks share one generic stage label. Internal stage names,
     # gate statuses, reason codes, list/match types and PII stay server-side.
     automated_current_stage: str | None = None
-    verification_outcome: Literal["NONE", "VERIFICATION_REJECTED", "PENDING_REVIEW"] = "NONE"
+    verification_outcome: Literal["NONE", "VERIFIED", "VERIFICATION_REJECTED", "PENDING_REVIEW"] = (
+        "NONE"
+    )
     total_selfie_uploads: int = 0
     required_action: RequiredAction = "NONE"
     total_uploads_remaining: int = 0
@@ -264,6 +266,8 @@ def _required_action(
     """Map non-sensitive progress to the next client action."""
     if case is None:
         return "NONE"
+    if case.status is CaseStatus.VERIFIED:
+        return "NONE"
     biometric_codes = biometric_failure_codes or []
     if ErrorCode.TOTAL_UPLOAD_LIMIT_EXCEEDED.value in {*failure_codes, *biometric_codes}:
         return "NONE"
@@ -282,6 +286,7 @@ def _required_action(
         CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS,
         CaseStatus.BIOMETRIC_VERIFICATION_PASSED,
         CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS,
+        CaseStatus.DECISION_IN_PROGRESS,
         CaseStatus.PENDING_MANUAL_REVIEW,
     }:
         return "WAIT"
@@ -290,10 +295,12 @@ def _required_action(
 
 def _verification_outcome(
     case: VerificationCase | None,
-) -> Literal["NONE", "VERIFICATION_REJECTED", "PENDING_REVIEW"]:
-    """Collapse every terminal outcome to one of two generic client messages."""
+) -> Literal["NONE", "VERIFIED", "VERIFICATION_REJECTED", "PENDING_REVIEW"]:
+    """Collapse every terminal outcome to one generic, non-sensitive message."""
     if case is None:
         return "NONE"
+    if case.status is CaseStatus.VERIFIED:
+        return "VERIFIED"
     if case.status is CaseStatus.REJECTED:
         return "VERIFICATION_REJECTED"
     if case.status is CaseStatus.PENDING_MANUAL_REVIEW:

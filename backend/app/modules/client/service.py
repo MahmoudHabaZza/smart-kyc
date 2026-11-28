@@ -545,6 +545,8 @@ async def correct_personal_info(
 def current_step(status: SessionStatus, case_status: CaseStatus | None = None) -> str:
     """Map session/case status to the frontend step name."""
     if status is SessionStatus.LINKED_TO_CASE:
+        if case_status is CaseStatus.VERIFIED:
+            return "completed"
         if case_status is CaseStatus.ID_VERIFICATION_IN_PROGRESS:
             return "id_verification_in_progress"
         if case_status is CaseStatus.BIOMETRIC_AWAITING_SELFIE:
@@ -557,6 +559,7 @@ def current_step(status: SessionStatus, case_status: CaseStatus | None = None) -
         if case_status in {
             CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS,
             CaseStatus.AUTOMATED_CHECKS_PASSED,
+            CaseStatus.DECISION_IN_PROGRESS,
             CaseStatus.PENDING_MANUAL_REVIEW,
             CaseStatus.REJECTED,
         }:
