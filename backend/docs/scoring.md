@@ -67,12 +67,26 @@ Missing keys, extra keys, booleans, non-numeric values, out-of-range values or
 an all-zero weight map raise `SCORING_CONFIG_INVALID` and route to manual review.
 There is no silent fallback to defaults.
 
-Component floors default to image_quality `0.70`, ocr_confidence `0.70`,
-data_consistency `0.70`, forgery_authenticity `0.70`, liveness `0.80` and
-face_match `0.80`. They are independent of the Step 7 ID gates and Step 8
-biometric gates: a stage can pass its own gate yet still be too weak for an
-unattended decision. `hard_rules`, `id_thresholds` and `external_thresholds`
-remain prior-stage configuration and are not read by the scoring engine.
+The complete default configuration, in the engine's fixed component order, is:
+
+| Order | Component | Default weight | Default component floor |
+| --- | --- | --- | --- |
+| 1 | `image_quality` | `0.15` | `0.70` |
+| 2 | `ocr_confidence` | `0.15` | `0.70` |
+| 3 | `data_consistency` | `0.15` | `0.70` |
+| 4 | `forgery_authenticity` | `0.15` | `0.70` |
+| 5 | `liveness` | `0.20` | `0.80` |
+| 6 | `face_match` | `0.20` | `0.80` |
+
+| Scalar | Default | Rule |
+| --- | --- | --- |
+| `approval_threshold` | `0.80` | `overall < 0.80` routes to `PENDING_MANUAL_REVIEW`; equality approves |
+
+The weights already sum to `1.0`, so normalisation leaves them unchanged. Floors
+are independent of the Step 7 ID gates and Step 8 biometric gates: a stage can
+pass its own gate yet still be too weak for an unattended decision. `hard_rules`,
+`id_thresholds` and `external_thresholds` remain prior-stage configuration and
+are not read by the scoring engine.
 
 ## Components and evidence
 
@@ -121,6 +135,44 @@ match below `0.8`).
 Configuration problems produce `SCORING_CONFIG_INVALID`; unexpected task errors
 produce `AI_PROCESSING_FAILURE`. Both are stable codes and both route to manual
 review.
+
+### Reason-code name map
+
+The persisted code is the single source of truth. The three aliases below are
+the names used in the Step 10 specification; every other persisted code is
+already its spec name and is included for completeness.
+
+| Persisted reason code | Step 10 spec name | Emitted by |
+| --- | --- | --- |
+| `GATE_NOT_CLEAR` | `GATE_NOT_CLEAR` | Rule 1: a Step 9 gate is not clean |
+| `SCORING_EVIDENCE_INCOMPLETE` | `INCOMPLETE_VERIFICATION` | Rule 2: missing component evidence |
+| `SCORING_COMPONENT_FLOOR_FAILED` | `COMPONENT_BELOW_FLOOR` | Rule 3: a component is below its floor |
+| `SCORING_RISK_INDICATOR_DETECTED` | `RISK_INDICATOR:<name>` | Rule 4: e.g. `RISK_INDICATOR:liveness_risk` for the persisted label `liveness_risk` |
+| `LOW_OVERALL_SCORE` | `LOW_OVERALL_SCORE` | Rule 5: weighted overall below the threshold |
+| `SCORING_CONFIG_INVALID` | `SCORING_CONFIG_INVALID` | Configuration validation failure |
+| `AI_PROCESSING_FAILURE` | `AI_PROCESSING_FAILURE` | Unexpected engine/task failure |
+
+The `<name>` suffix is always one of the fixed PII-free labels
+`image_quality_risk`, `forgery_risk`, `liveness_risk` or `face_match_risk`; the
+persisted `risk_indicators` array carries those bare labels, while the spec map
+expresses them as `RISK_INDICATOR:<name>`.
+
+### Worked numeric examples
+
+All examples use the default weights and `approval_threshold = 0.80`.
+`overall = 0.15·image_quality + 0.15·ocr_confidence + 0.15·data_consistency +
+0.15·forgery_authenticity + 0.20·liveness + 0.20·face_match`, rounded to six
+decimals.
+
+| Example | Component scores (same order as the table above) | Result |
+| --- | --- | --- |
+| Clean approval | `0.94, 0.98, 1.00, 0.96, 0.95, 0.94` → `overall = 0.960000` | Every floor and the threshold pass → `VERIFIED`, no reason code |
+| Low overall only | `0.72, 0.72, 0.72, 0.72, 0.82, 0.82` → `overall = 0.760000` | Floors pass (`0.72 >= 0.70`, `0.82 >= 0.80`) but `0.76 < 0.80` → `LOW_OVERALL_SCORE`, manual review |
+| Floor failure despite high overall | `0.65, 0.95, 0.95, 0.95, 0.95, 0.95` → `overall = 0.905000` | `image_quality 0.65 < 0.70` → `SCORING_COMPONENT_FLOOR_FAILED` (`COMPONENT_BELOW_FLOOR`), manual review |
+| Incomplete evidence | `image_quality` and five other components pass, `ocr_confidence` absent | `SCORING_EVIDENCE_INCOMPLETE` (`INCOMPLETE_VERIFICATION`) with `missing_components = ["ocr_confidence"]` |
+
+A score never rejects: all four non-verified examples route to
+`PENDING_MANUAL_REVIEW`, and only the first creates a `Decision`.
 
 ## Persistence and audit
 
