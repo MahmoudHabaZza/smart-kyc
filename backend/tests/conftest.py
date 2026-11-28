@@ -43,6 +43,9 @@ _TEST_ENVIRONMENT: dict[str, str] = {
     # Tests intentionally exercise mock providers outside "development"; they
     # must opt in explicitly, exactly as a demo deployment would.
     "ALLOW_MOCK_AI_IN_PROD": "true",
+    # Compose sets this to true for the receiver network; the hermetic suite
+    # runs under ENVIRONMENT=testing, where the flag is forbidden.
+    "CALLBACK_ALLOW_PRIVATE_HOSTS": "false",
 }
 os.environ.update(_TEST_ENVIRONMENT)
 
