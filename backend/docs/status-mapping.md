@@ -30,10 +30,12 @@ Enums are `StrEnum`; SQLAlchemy persists their `.value` via
 
 `GET /client/session` also exposes a `current_step` derived from the session
 status, with a case-status override for ID verification in progress. For
-automated verification, the same response exposes only
+automated verification and Step 10, the same response exposes only
 `automated_current_stage` and a generic `verification_outcome` (`NONE`,
-`VERIFICATION_REJECTED`, `PENDING_REVIEW`). The exact status → frontend step
-mapping is in `docs/flow-mapping.md`.
+`VERIFIED`, `VERIFICATION_REJECTED`, `PENDING_REVIEW`). A decision in progress
+stays behind `verification_in_progress`; scores, reasons, indicators and
+thresholds are never returned. The exact status → frontend step mapping is in
+`docs/flow-mapping.md`.
 
 ## Case statuses
 
@@ -48,9 +50,10 @@ mapping is in `docs/flow-mapping.md`.
 | "Biometric Verification In Progress" | `CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS` | `biometric_verification_in_progress` | Set atomically by a valid selfie upload; watchdog can redispatch it |
 | "Biometric Verification Passed" | `CaseStatus.BIOMETRIC_VERIFICATION_PASSED` | `biometric_verification_passed` | Selfie stage clean pass; Step 9 handoff moves on in the same transaction and dispatches after commit |
 | — (internal) | `CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS` | `automated_verification_in_progress` | Step 9 checks running on the `default` queue; covered by the lost-dispatch watchdog |
-| "Automated Checks Passed" | `CaseStatus.AUTOMATED_CHECKS_PASSED` | `automated_checks_passed` | All four Step 9 stages passed; finalisation belongs to the unimplemented Step 10 |
+| "Automated Checks Passed" | `CaseStatus.AUTOMATED_CHECKS_PASSED` | `automated_checks_passed` | All four Step 9 stages passed; Step 10 decision dispatch follows |
+| — (internal) | `CaseStatus.DECISION_IN_PROGRESS` | `decision_in_progress` | Step 10 decision running on the `default` queue; covered by the watchdog |
 | "Pending Manual Review" | `CaseStatus.PENDING_MANUAL_REVIEW` | `pending_manual_review` | Anything not a clean pass (except blacklist/retry-limit rejection) |
-| "Verified" | `CaseStatus.VERIFIED` | `verified` | Terminal: signed decision delivered to bank |
+| "Verified" | `CaseStatus.VERIFIED` | `verified` | Terminal: unsigned automated `Decision` persisted; signing/callback deferred |
 | "Rejected" | `CaseStatus.REJECTED` | `rejected` | Terminal: blacklist match or retry limit exceeded |
 
 Step 6 allows `READY_FOR_ID_VERIFICATION`, `ID_VERIFICATION_IN_PROGRESS`,
@@ -60,11 +63,14 @@ the explicit fail-safe: an AI crash, exhausted infrastructure retry or bad
 provider payload never becomes an auto-approval and never deadlocks the case.
 
 Step 9 adds `AUTOMATED_VERIFICATION_IN_PROGRESS -> AUTOMATED_CHECKS_PASSED`,
-`PENDING_MANUAL_REVIEW` and `REJECTED`. `AUTOMATED_CHECKS_PASSED` may currently
-move only to `VERIFIED`, `PENDING_MANUAL_REVIEW` or `REJECTED`, but the
-`VERIFIED` edge is reserved for the Step 10 decision engine. Step 9 stores
-unsigned decisions and calls a log-only `enqueue_decision`; no signing,
-callback or manual-review API exists yet.
+`PENDING_MANUAL_REVIEW` and `REJECTED`. Step 10 adds
+`AUTOMATED_CHECKS_PASSED -> DECISION_IN_PROGRESS -> VERIFIED` or
+`PENDING_MANUAL_REVIEW`; `REJECTED` remains a Step 9 hard-rejection outcome and
+the scoring engine never rejects on a score. `enqueue_decision` now publishes
+`run_decision` to the `default` queue with only an opaque `case_id`; final
+statuses are idempotent no-ops and `DECISION_IN_PROGRESS` is covered by the
+watchdog. Only `VERIFIED` writes a `Decision`. Delivery stays log-only and
+no signing, callback or manual-review API exists yet.
 
 ### Biometric stages and retry counters (Step 8)
 
@@ -131,6 +137,22 @@ audit metadata; they are not case statuses and never become client messages.
 | `EXTERNAL_INVALID_RESPONSE` | Strict result-model validation failure; non-retryable |
 | `EXTERNAL_SCENARIO_INVALID` | Unknown dev CLI scenario/service label |
 
+### Step 10 scoring reason codes (reference only)
+
+These are `ErrorCode` values stored in `score_evaluations`, audit metadata and
+unsigned decisions. They are internal codes, never client messages. See
+`docs/scoring.md` for the fixed rule order.
+
+| Code | Internal meaning |
+| --- | --- |
+| `GATE_NOT_CLEAR` | Blacklist is not `clear` or government status is not `match`; gates are re-checked in the engine |
+| `SCORING_CONFIG_INVALID` | Missing/extra/out-of-range weights, threshold or floor values |
+| `SCORING_EVIDENCE_INCOMPLETE` | At least one component has no passing stage evidence |
+| `SCORING_COMPONENT_FLOOR_FAILED` | A component score is below its bank floor |
+| `SCORING_RISK_INDICATOR_DETECTED` | A fixed residual-risk label was detected |
+| `LOW_OVERALL_SCORE` | Weighted score is below the bank approval threshold |
+| `AI_PROCESSING_FAILURE` | Reused when an unexpected decision-engine error occurs; fails safe to manual review |
+
 ## AI provider statuses (stage telemetry, not case statuses)
 
 | Backend enum | DB value | Meaning |
@@ -155,3 +177,8 @@ fail-safe codes are `STAGE_CRASH` and `AI_PROCESSING_FAILURE`.
 | Blacklist match / retry limit | `DecisionOutcome.REJECTED` | `rejected` |
 | Needs reviewer | `DecisionOutcome.PENDING_MANUAL_REVIEW` | `pending_manual_review` |
 | Client retry requested | `DecisionOutcome.RESUBMISSION_REQUIRED` | `resubmission_required` |
+
+Step 10 emits only `VERIFIED` and `PENDING_MANUAL_REVIEW`. Step 9 hard rejects
+remain `REJECTED`; the engine never emits `REJECTED` or
+`RESUBMISSION_REQUIRED`. A `Decision` row is written only for `VERIFIED` and is
+unsigned; signing and callback delivery remain later work.

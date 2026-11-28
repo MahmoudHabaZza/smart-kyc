@@ -1,10 +1,10 @@
-# Flow mapping (Step 9: bank app → client → ID upload → biometric selfie → automated checks → default queue)
+# Flow mapping (Step 10: bank app → client → ID upload → biometric selfie → automated checks → decision → default queue)
 
 This document is the contract between the frontend, the bank's own app and the
 backend. Status names and DB values are also listed in `docs/status-mapping.md`.
 Step 9 adds backend-triggered completeness, mock blacklist and mock government
-checks; the final decision engine, signing, callbacks and manual-review APIs are
-not implemented.
+checks; Step 10 adds the deterministic scoring/decision engine. Signing, bank
+callbacks and manual-review APIs are still not implemented.
 
 ## Actors and credentials
 
@@ -46,8 +46,13 @@ with one case-status override after an upload:
 | --- | --- | --- |
 | `initiated`, `consumed`, `consent_pending` | — | `consent` |
 | `consented` | — | `personal_info` |
-| `personal_info_submitted`, `linked_to_case` | any except `id_verification_in_progress` | `id_verification` |
+| `personal_info_submitted` | — | `id_verification` |
 | `linked_to_case` | `id_verification_in_progress` | `id_verification_in_progress` |
+| `linked_to_case` | `biometric_awaiting_selfie` | `selfie_capture` |
+| `linked_to_case` | `biometric_verification_in_progress`, `biometric_verification_passed` | `biometric_verification_in_progress` |
+| `linked_to_case` | `automated_verification_in_progress`, `automated_checks_passed`, `decision_in_progress`, `pending_manual_review`, `rejected` | `verification_in_progress` |
+| `linked_to_case` | `verified` | `completed` |
+| `linked_to_case` | any other case status | `id_verification` |
 | `completed` | — | `completed` |
 | `cancelled_consent_declined` | — | `cancelled` |
 | `rejected` | — | `rejected` |
@@ -162,7 +167,8 @@ exists yet.
 
 One encrypted selfie is used for both liveness and ID-portrait face matching.
 The Step 8 gates are unchanged; Step 9 now performs the government and blacklist
-checks. The scoring engine and final automated decision remain unimplemented.
+checks, and Step 10 scores the clean result. The scoring engine does not change
+any Step 8 gate.
 
 ### Eligibility and `POST /client/biometric/start`
 
@@ -286,9 +292,9 @@ No client endpoint starts this stage group. `run_automated_verification` is
 published by the Step 8 after-commit hook with only `bank_id` and `case_id` as
 strings, routed to the `default` queue (I/O-bound, unlike the `ai` queue).
 `AUTOMATED_VERIFICATION_IN_PROGRESS` is also in the watchdog's redispatch set.
-A clean run finishes at `AUTOMATED_CHECKS_PASSED` and calls the log-only
-`enqueue_decision`; there is no Step 10 decision engine, signing, callback or
-manual-review API.
+A clean run finishes at `AUTOMATED_CHECKS_PASSED` and calls `enqueue_decision`
+after commit, which now dispatches Step 10 to the `default` queue. Signing,
+callback and manual-review APIs remain unimplemented.
 
 `AUTOMATED_VERIFICATION_STAGES` is fixed: `completeness_check` →
 `blacklist_screening` → `government_check` → `automated_checks_result`. These
@@ -339,10 +345,11 @@ fallback exists.
 | Registry permanent error or invalid payload | `pending_manual_review` / `GOV_VERIFICATION_FAILED` |
 | Registry `not_found` | `pending_manual_review` / `GOV_RECORD_NOT_FOUND` |
 | Name/DOB/gender mismatch | `pending_manual_review` / `GOV_IDENTITY_MISMATCH` |
-| All stages clean | `automated_checks_passed`; decision hook only logs |
+| All stages clean | `automated_checks_passed`; decision hook dispatches Step 10 |
 
 A future reviewer must not approve unless `blacklist_status == clear`; that is a
-forward constraint for Step 12, not a current endpoint.
+forward constraint for Step 12, not a current endpoint. Step 10 independently
+re-checks both gates before scoring.
 
 ### Dev scenarios and client payload
 
@@ -372,6 +379,42 @@ Step 9 error codes are `INCOMPLETE_VERIFICATION`, `BLACKLIST_MATCH`,
 `GOV_RECORD_NOT_FOUND`, `GOV_UNAVAILABLE`, `GOV_VERIFICATION_FAILED`,
 `EXTERNAL_THRESHOLDS_INVALID`, `EXTERNAL_ERROR`, `EXTERNAL_TIMEOUT`,
 `EXTERNAL_INVALID_RESPONSE` and `EXTERNAL_SCENARIO_INVALID`.
+
+## Automated decision (Step 10)
+
+No client endpoint starts the decision. The Step 9 result stage queues
+`enqueue_decision(case_id)` after commit; it publishes only the opaque case id
+to `run_decision` on the `default` queue. The task resolves the tenant from the
+locked case row, accepts only `automated_checks_passed` or
+`decision_in_progress`, and treats final statuses as idempotent no-ops.
+`decision_in_progress` is watchdog-redispatchable via `dispatch_decision`.
+
+The pure engine scores six components (`image_quality`, `ocr_confidence`,
+`data_consistency`, `forgery_authenticity`, `liveness`, `face_match`) using
+tenant-owned weights, a bank approval threshold (default `0.80`) and component
+floors (default `0.70`, except `liveness` and `face_match` at `0.80`). Weights
+are normalised to exactly 1.0. Gates are re-checked first; the fixed rule order
+is gates → incomplete evidence → floors → fixed risk labels → low overall score
+→ verified. A score never rejects: every non-verified path becomes
+`pending_manual_review`. Bad configuration is `SCORING_CONFIG_INVALID` and an
+unexpected engine error is `AI_PROCESSING_FAILURE`; neither auto-approves.
+Full internal rules and persisted evidence are in `docs/scoring.md`.
+
+One PII-free `score_evaluations` row is written once per decided case. A
+`Decision` row is written only for `verified`, unsigned and with
+`source=automated`; the linked session becomes `completed`, and
+`enqueue_decision_delivery(case_id)` is queued after commit but remains log-only
+until the signing/callback step. Audits use `decision_started`,
+`decision_scored`, `decision_verified`, `decision_manual_review` and
+`decision_delivery_queued`.
+
+`GET /client/session` gains only `verification_outcome = "VERIFIED"`;
+`current_step` becomes `completed`. `decision_in_progress` stays behind
+`verification_in_progress`. The response never contains scores, reason codes,
+risk labels, weights, thresholds, gate statuses or a breakdown. The dev smoke
+script exposes an internal breakdown only in its printed JSON and accepts
+`--expect verified|pending_manual_review|rejected`, `--approval-threshold` and
+`--ai-scenario` for disposable smoke banks.
 
 ## AI pipeline dispatch (Step 6)
 
@@ -456,6 +499,10 @@ Step 9: `automated_verification_started`, `completeness_passed`,
 Generic `ai.stage.*`, `ai.pipeline.noop` and watchdog actions are reused; Step 9
 metadata contains no personal data.
 
+Step 10: `decision_started`, `decision_scored`, `decision_verified`,
+`decision_manual_review` and `decision_delivery_queued`. Metadata contains only
+outcomes, scores, stable codes, labels and the queue/transport name.
+
 Metadata contains identifiers, version/key-version labels, status/reason codes,
 notice version/hash and language only — never PII, filenames or secrets. The
 orphan-cleanup event uses the SHA-256 of the storage key as `target_id` because
@@ -520,6 +567,10 @@ curl -s -X POST http://localhost:8000/client/selfie \
 curl -s http://localhost:8000/client/session -H "Authorization: Bearer <client-jwt>"
 
 # 10. After the backend-triggered automated checks, poll only the stage name
-#     and generic outcome; no client endpoint starts Step 9.
+#     and generic outcome; no client endpoint starts Step 9 or Step 10.
+curl -s http://localhost:8000/client/session -H "Authorization: Bearer <client-jwt>"
+
+# 11. After the backend-triggered decision, poll again. A clean result is only
+#     verification_outcome = "VERIFIED"; scores and reasons stay internal.
 curl -s http://localhost:8000/client/session -H "Authorization: Bearer <client-jwt>"
 ```

@@ -2,9 +2,9 @@
 
 AI-powered remote identity verification for banks (Egyptian national ID).
 This repository is developed **one step per commit**; the current state is
-**Step 9: automated checks with mock government registry and blacklist services**.
-The checks are backend-triggered only. There is no Step 10 final decision engine,
-decision signing, bank callback or manual-review API yet.
+**Step 10: deterministic scoring and final decision engine**.
+Automated checks and the decision are backend-triggered only. Decision signing,
+bank callbacks and reviewer APIs are still not implemented.
 
 ## What exists today
 
@@ -48,9 +48,14 @@ decision signing, bank callback or manual-review API yet.
   ordered stages, independent retry counters and per-bank thresholds. A clean
   pass now hands off to Step 9 in the same transaction.
 - Step 9 automated checks: ordered completeness, blacklist and government
-  stages with deterministic mock services, fail-safe routing, a real post-commit
-  dispatch to the `default` queue and unsigned decisions for terminal outcomes.
-  The final decision hook remains log-only until Step 10.
+  stages with deterministic mock services, fail-safe routing and a real
+  post-commit dispatch to the `default` queue. Unsigned decisions are written
+  for Step 9 hard rejections; the clean result hands off to Step 10.
+- Step 10 decision engine: pure deterministic scoring, tenant-owned weights and
+  floors, one PII-free `score_evaluations` row per case, an unsigned `Decision`
+  only for `VERIFIED`, watchdog coverage for `decision_in_progress`, and a
+  log-only delivery hook. A low score, bad config or engine error never
+  auto-approves and never rejects by itself; all route to manual review.
 - Docker Compose stack: `api`, `worker`, `ai_worker`, `beat`, `postgres`,
   `redis`.
 - pytest, ruff, mypy and pre-commit configuration.
@@ -75,14 +80,14 @@ backend/
       client/              session, consent, personal-info, ID and biometric upload
       documents/           internal tenant/role-controlled document access
       cases/               case state machine and retry counters
-      scoring/             ID/biometric/external thresholds (engine added in a later step)
+      scoring/             ID/biometric/external thresholds and the Step 10 engine
       review/ ...          remaining domain modules
     ai/                   provider interfaces, mocks, wrapper, registry, CLI
     external/             mock government/blacklist clients, wrapper, scenarios, CLI
     workers/              Celery app, tasks, pipeline runner, ID/biometric/automated stages and hooks
     storage/              encrypted storage, envelope encryption and cleanup
   alembic/                migration environment and versions
-  docs/                   status-mapping.md, flow-mapping.md, data-ownership.md, ai-provider-guide.md
+  docs/                   status-mapping.md, flow-mapping.md, scoring.md, data-ownership.md, ai-provider-guide.md
   tests/
   Dockerfile, docker-compose.yml, pyproject.toml, uv.lock, .env.example
 ```
@@ -201,8 +206,8 @@ to create the first admin.
 
 ```bash
 uv run pytest -q
-uv run ruff check app tests alembic
-uv run ruff format --check app tests alembic
+uv run ruff check app scripts tests alembic
+uv run ruff format --check app scripts tests alembic
 uv run mypy app
 ```
 

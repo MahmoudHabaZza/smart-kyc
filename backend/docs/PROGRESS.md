@@ -1062,3 +1062,111 @@ virtual environment.
     tipping-off commit.
 - Open TODOs: Step 10 scoring/decision engine.
 
+## Step 10 — Deterministic scoring and decision engine
+
+- Commits:
+  - `dae73a3` `feat(step-10): add decision schema and scoring configuration`
+  - `ca476cc` `style(step-10): format migration and enum file`
+  - `f1a3492` `feat(step-10): implement deterministic scoring engine`
+  - `6bb08d2` `feat(step-10): dispatch decisions after automated checks`
+  - `a8fd665` `feat(step-10): expose verified outcome without scoring disclosure`
+  - `5d6913d` `test(step-10): cover scoring, finalization and disclosure`
+  - `d945dae` `feat(step-10): add dev smoke expectations and breakdown`
+  - `docs(step-10): document scoring, statuses and evidence` (this commit)
+- Annotated tag: `step-10-decision-engine` is created once on this final
+  documentation commit. No earlier commit was amended, no tag was moved, no
+  remote was added and nothing was pushed.
+- Scope: the clean Step 9 result now dispatches a real Step 10 decision on the
+  `default` queue. The pure engine scores six components and returns only
+  `VERIFIED` or `PENDING_MANUAL_REVIEW`; a score never rejects. Signing, bank
+  callbacks/redirects, reviewer APIs, `RESUBMISSION_REQUIRED` from the engine
+  and auto-approval on error remain out of scope. Step 9.1 housekeeping
+  evidence, including the five quoted test names, remains in the preceding
+  section.
+- Migration: `a6d9f1c3b7e2` revises `f7c2a9d4b6e1`. It adds
+  `scoring_configs.decision_thresholds`, the tenant-scoped `score_evaluations`
+  table (`uq_score_evaluations_case_id`, score range check, `engine_version`
+  default `1.0`) and the `decision_in_progress` case-status label. Existing
+  banks' seven-key placeholder weights are replaced with the six Step 10
+  weights and validated floors; PostgreSQL enum labels are retained on
+  downgrade.
+- Full PostgreSQL migration cycle on the retained Compose database:
+  `alembic upgrade head` applied `f7c2a9d4b6e1 -> a6d9f1c3b7e2`; `alembic check`
+  reported `No new upgrade operations detected.`; `alembic downgrade
+  f7c2a9d4b6e1` reversed it; `alembic upgrade head` reapplied it; the second
+  `alembic check` again reported `No new upgrade operations detected.` No
+  `docker compose down -v` or `docker volume prune` was used.
+- Configuration: `weights` has exactly `image_quality=0.15`,
+  `ocr_confidence=0.15`, `data_consistency=0.15`,
+  `forgery_authenticity=0.15`, `liveness=0.20`, `face_match=0.20`;
+  `approval_threshold=0.80`; `decision_thresholds.component_floors` uses
+  `0.70` for the four document/OCR/consistency/forgery components and `0.80`
+  for `liveness` and `face_match`. Weights are normalised to sum to exactly
+  1.0 rather than being required to already sum to 1.0. Missing/extra keys,
+  booleans, non-numeric or out-of-range values and zero total weight produce
+  `SCORING_CONFIG_INVALID` and manual review.
+- Reason codes: `GATE_NOT_CLEAR`, `SCORING_CONFIG_INVALID`,
+  `SCORING_EVIDENCE_INCOMPLETE`, `SCORING_COMPONENT_FLOOR_FAILED`,
+  `SCORING_RISK_INDICATOR_DETECTED`, `LOW_OVERALL_SCORE`, and reused
+  `AI_PROCESSING_FAILURE` for an unexpected engine error. Rule order is gates →
+  incomplete → floors → risk indicators → low score → verified. Audit actions
+  are `DECISION_STARTED`, `DECISION_SCORED`, `DECISION_VERIFIED`,
+  `DECISION_MANUAL_REVIEW` and `DECISION_DELIVERY_QUEUED`.
+- Persistence and privacy: one PII-free `score_evaluations` row per case; one
+  unsigned `Decision` only for `VERIFIED` with `source=automated`; the linked
+  session becomes `completed`; `enqueue_decision_delivery(case_id)` stays
+  log-only. `GET /client/session` gains only `verification_outcome="VERIFIED"`
+  and `current_step="completed"`; no score, reason, indicator, weight,
+  threshold or breakdown is disclosed. The disclosure guard extends the Step
+  9.1 forbidden-term check to the Step 10 vocabulary for every automated
+  client payload.
+- Real-worker smoke evidence (`scripts/smoke_flow.py`, host API plus host
+  Celery workers against Compose PostgreSQL/Redis, `--pool=solo` on Windows):
+  - `happy` → `verified` / `VERIFIED`; internal overall score `0.96` with
+    `data_consistency=1.0`, `face_match=0.94`, `forgery_authenticity=0.96`,
+    `image_quality=0.94`, `liveness=0.95`, `ocr_confidence=0.98`.
+  - `happy --expect pending_manual_review --approval-threshold 0.99` →
+    `pending_manual_review` / `PENDING_REVIEW` with `LOW_OVERALL_SCORE`.
+  - `blacklist_id_match` → `rejected`; no `score_evaluation` because Step 9
+    rejects before the registry and before scoring.
+  - `government_not_found` → `pending_manual_review`; no `score_evaluation`
+    because the gate is not clear.
+  - Every run reported `tipping_off_check=pass` and identical client keys.
+- Docker verification: `docker compose build --no-cache` succeeded;
+  `docker compose up -d` recreated `api`, `worker`, `ai_worker` and `beat`;
+  `docker compose ps` showed all six services up with `postgres` and `redis`
+  healthy. `docker compose exec api pytest -q` → **455 passed, 1 warning in
+  105.30s**. The same smoke outcomes above were observed with the real Linux
+  prefork workers in Compose.
+- Quality gates after the final code edits: `uv run pytest -q` → **455 passed,
+  1 warning in 86.13s**; `uv run ruff check app scripts tests alembic` →
+  `All checks passed!`; `uv run ruff format --check app scripts tests alembic` →
+  `162 files already formatted`; `uv run mypy app` → `Success: no issues found
+  in 117 source files`.
+- Decisions not in the prompt:
+  - Weights are normalised rather than requiring an exact configured sum, so a
+    bank can change relative priorities without invalidating the engine; the
+    persisted snapshot still sums to exactly 1.0.
+  - The engine re-checks `blacklist_status == clear` and
+    `government_status == match` even after a clean Step 9 run; a failed gate
+    is `GATE_NOT_CLEAR`, not a rejection.
+  - External checks run before scoring, so blacklist/government terminal Step
+    9 outcomes have no `ScoreEvaluation` and no Step 10 `Decision`.
+  - The decision task accepts only an opaque `case_id`, resolves the tenant from
+    the locked case row and uses the persisted evaluation on redelivery; final
+    statuses are idempotent no-ops.
+  - `DECISION_IN_PROGRESS` joins the watchdog redispatch set via
+    `dispatch_decision`, closing the lost-dispatch gap for the new queue hop.
+  - Every non-verified route is `PENDING_MANUAL_REVIEW`, including config
+    failure and an unexpected exception; only `VERIFIED` writes a `Decision`
+    and delivery is still only a log event.
+  - `hard_rules`, `id_thresholds` and `external_thresholds` remain prior-stage
+    configuration; the scoring engine reads only its six weights, approval
+    threshold and component floors.
+  - Dev-only `--approval-threshold` and `--ai-scenario` overrides touch only
+    the disposable smoke bank through the existing tenant-scoped tables; the
+    internal breakdown is printed by the smoke harness, never by the API.
+- Open TODOs: decision signing, bank callback delivery, reviewer/manual-decision
+  APIs, real AI/external providers and any future product decision to allow a
+  reviewer to approve a non-clear gate.
+
