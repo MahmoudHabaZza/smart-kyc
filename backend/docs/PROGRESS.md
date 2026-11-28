@@ -853,3 +853,119 @@ virtual environment.
     `::test_third_borderline_liveness_attempt_rejects`.
 - No new migration, endpoint, status or setting; no remote was added and nothing
   was pushed.
+
+## Step 9 — Automated checks (backend-triggered, mock services only)
+
+- Commits:
+  - `feat(step-9): add automated verification schema and mock providers`
+  - `feat(step-9): run automated verification through Celery`
+  - `test(step-9): cover external checks and real-worker smoke flow`
+  - `docs(step-9): document automated verification contract`
+  - `docs(step-9): record automated verification evidence` (this commit)
+- Annotated tag: `step-9-automated-checks` is created once on this final
+  documentation commit. `step-8-biometric` stays on `ebcb30b`; no earlier tag,
+  commit or remote was changed and nothing was pushed.
+- Scope: completeness → blacklist → government → result, triggered only by a
+  clean Step 8 handoff. No Score/decision engine, signing, bank callback or
+  manual-review API was added; `enqueue_decision(case_id)` remains log-only.
+- Migration: `f7c2a9d4b6e1` (revises `e4b7c1a9d3f2`) adds automated progress
+  columns, `scoring_configs.external_thresholds`, tenant-scoped
+  `external_scenario_overrides`, platform-managed `mock_gov_records` and
+  `mock_blacklist_entries`, plus the `automated_checks_passed` case status and
+  four new `StageType` labels. Enum labels remain on downgrade. Existing banks
+  receive `{"gov_name_similarity_min": 0.80, "blacklist_name_only_action":
+  "reject"}`; `create_bank` seeds the same defaults.
+- Full PostgreSQL migration cycle on a fresh temporary `kyc_migration_step9`
+  database: `upgrade head` applied `e7842d51544d`, `9f1c2a7b4d3e`,
+  `5bfb63da55a7`, `b9e4a1c7d2f8`, `c7f3a9b12e64`, `f4a7c2e9b1d8`,
+  `6a1c4d8e2b7f`, `c9e2a4b7d6f1`, `b3f8d5a1c7e2`, `d7e9b4c1a3f6`,
+  `e4b7c1a9d3f2`, `f7c2a9d4b6e1`; `alembic check` reported
+  `No new upgrade operations detected.`; `downgrade base` reversed all twelve;
+  the second `upgrade head` reapplied them; the second `alembic check` again
+  reported `No new upgrade operations detected.`; `alembic current` showed
+  `f7c2a9d4b6e1 (head)`. The temporary database was dropped. The retained
+  development database `kyc` was upgraded through `e4b7c1a9d3f2` and
+  `f7c2a9d4b6e1`.
+- Endpoints/CLI/settings: no new HTTP endpoint starts the checks.
+  `GET /client/session` adds only `automated_current_stage` and generic
+  `verification_outcome` (`NONE`, `VERIFICATION_REJECTED`, `PENDING_REVIEW`).
+  Dev CLI: `python -m app.external.cli set-scenario --case-id <uuid> --service
+  government|blacklist|all --scenario <label>`, `list-scenario --case-id <uuid>`
+  and `clear-scenario --case-id <uuid> --service ...`. New settings are
+  `GOV_PROVIDER=mock`, `BLACKLIST_PROVIDER=mock`,
+  `EXTERNAL_CALL_TIMEOUT_SECONDS=5.0`, `EXTERNAL_SERVICE_MAX_RETRIES=2` and
+  `EXTERNAL_RETRY_BACKOFF_SECONDS=1.0`.
+- Internal codes: `INCOMPLETE_VERIFICATION`, `BLACKLIST_MATCH`,
+  `BLACKLIST_NAME_ONLY_REVIEW`, `BLACKLIST_UNAVAILABLE`,
+  `GOV_IDENTITY_MISMATCH`, `GOV_RECORD_NOT_FOUND`, `GOV_UNAVAILABLE`,
+  `GOV_VERIFICATION_FAILED`, `EXTERNAL_THRESHOLDS_INVALID`, `EXTERNAL_ERROR`,
+  `EXTERNAL_TIMEOUT`, `EXTERNAL_INVALID_RESPONSE` and
+  `EXTERNAL_SCENARIO_INVALID`. None is sent to the client.
+- Real-worker smoke evidence (`scripts/smoke_flow.py`, host API plus two host
+  Celery workers against containerised PostgreSQL/Redis; `--pool=solo` on
+  Windows). Printed JSON was captured for all four scenarios:
+  - `happy`: `automated_checks_passed` / `verification_outcome=NONE`,
+    `blacklist_status=clear`, `government_status=match`, attempts 1/1, no
+    decision reasons.
+  - `blacklist_id_match`: `rejected` / `VERIFICATION_REJECTED`,
+    `blacklist_status=match`, `government_status=not_run`, one blacklist
+    attempt, `BLACKLIST_MATCH`.
+  - `government_not_found`: `pending_manual_review` / `PENDING_REVIEW`,
+    `blacklist_status=clear`, `government_status=not_found`, attempts 1/1,
+    `GOV_RECORD_NOT_FOUND`.
+  - `government_temporary_error`: `pending_manual_review` / `PENDING_REVIEW`,
+    `government_status=unavailable`, attempts 1/3, `GOV_UNAVAILABLE`.
+  Every run reported `tipping_off_check=pass`; the client response keys never
+  included screening statuses, `GOV_*`/`BLACKLIST_*` codes, PII or scores.
+- Quality gates after the final edits: `uv run --extra dev pytest -q` →
+  `437 passed, 1 warning in 58.88s`; `uv run --extra dev mypy app` →
+  `Success: no issues found in 115 source files`; `uv run --extra dev ruff check
+  app tests alembic scripts` → `All checks passed!`; `uv run --extra dev ruff
+  format --check app tests alembic scripts` → `158 files already formatted`.
+- Housekeeping a/b/c answers:
+  - a) Scope stayed backend-triggered. No client-start endpoint, scoring
+    engine, decision signing, callback or manual-review API was added.
+  - b) All Python quality and smoke commands used `uv run --extra dev`. The
+    rebuilt Docker app images were unusable (unrelated `uvicorn.main` and
+    `vine.promise` import errors), so the API and workers were launched on the
+    host against the healthy Compose PostgreSQL/Redis; workers used
+    `--pool=solo` because Windows prefork failed. No Docker volume was removed.
+  - c) Redis broker/result DB 1 and DB 2 were flushed only after stopping the
+    old workers; the untracked `backend/uv.lock` was deleted; the annotated tag
+    was created once; no commit was amended, no remote was added and the final
+    `git status --short` is clean.
+- Decisions not in the prompt:
+  - `run_automated_verification` uses the `default` queue because these are
+    I/O-bound lookups, not AI inference.
+  - Blacklist runs before the government lookup, a deliberate deviation from
+    Activity Diagram 4, so a known bad actor is rejected without querying the
+    fake registry.
+  - Missing evidence or a missing prior passed stage routes to
+    `PENDING_MANUAL_REVIEW` with `INCOMPLETE_VERIFICATION`, not
+    `RESUBMISSION_REQUIRED`.
+  - `ID_EXACT` blacklist hits always reject; `NAME_ONLY` rejects by default and
+    may route to manual review through a per-bank
+    `blacklist_name_only_action="manual_review"` override.
+  - Malformed blacklist payloads are non-retryable; transient blacklist
+    `ERROR`/timeout results retry in-task with backoff. Retries never consume
+    `RetryStage` counters.
+  - A future reviewer must not approve unless `blacklist_status == clear`; no
+    reviewer endpoint exists in this step.
+  - `PipelineRunner` may skip an automated stage already `PASSED` for the
+    current attempt, making redelivery idempotent without bypassing status
+    guards.
+  - `EXTERNAL_RETRY_BACKOFF_SECONDS=1.0` was added as a new setting.
+  - Government results intentionally exclude address; `mock_gov_records` keeps
+    an optional `registered_address`, and blacklist `notes` never enter a
+    result, telemetry row, audit, decision or client response.
+  - Scenario control writes/dev CLI are gated by development plus
+    `ALLOW_MOCK_AI_IN_PROD`; `external_scenario_overrides` is tenant-scoped,
+    while both mock datasets are platform-managed.
+  - `warm_up_external_providers()` exists but is not wired into FastAPI or
+    Celery startup; providers load lazily.
+  - Celery now reuses one event loop per worker and registers every ORM model
+    at import time; portrait `Document` rows set `width=0`/`height=0`
+    explicitly because the migrated PostgreSQL table has no server default for
+    those NOT NULL columns. These fixes were required for real-worker smoke
+    runs on this host.
+
