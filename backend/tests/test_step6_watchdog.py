@@ -61,6 +61,10 @@ def test_watchdog_is_registered_on_beat() -> None:
     assert (
         celery_app.conf.task_routes["app.workers.tasks.run_biometric_verification"]["queue"] == "ai"
     )
+    assert (
+        celery_app.conf.task_routes["app.workers.tasks.run_automated_verification"]["queue"]
+        == "default"
+    )
 
 
 async def test_stale_biometric_case_is_redispatched_to_biometric_task(
@@ -139,6 +143,11 @@ async def test_redispatches_are_scoped_per_case_bank(
     monkeypatch.setattr(
         document_upload,
         "dispatch_id_verification",
+        lambda bank_id, case_id: calls.append((bank_id, case_id)),
+    )
+    monkeypatch.setattr(
+        tasks,
+        "dispatch_automated_verification",
         lambda bank_id, case_id: calls.append((bank_id, case_id)),
     )
     monkeypatch.setattr(tasks, "SessionFactory", session_factory)

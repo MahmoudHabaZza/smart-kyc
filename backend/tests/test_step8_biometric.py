@@ -152,6 +152,17 @@ async def _run(bank_id: uuid.UUID, case_id: uuid.UUID) -> str:
     return await tasks._run_biometric_verification(bank_id, case_id)
 
 
+def _expected_snapshot_status(expected: CaseStatus) -> CaseStatus:
+    """A clean biometric pass now hands off to Step 9 atomically."""
+    if expected is CaseStatus.BIOMETRIC_VERIFICATION_PASSED:
+        return CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS
+    return expected
+
+
+def _expected_run_status(expected: CaseStatus) -> str:
+    return _expected_snapshot_status(expected).value
+
+
 async def _snapshot(
     session_factory: async_sessionmaker[AsyncSession], bank_id: uuid.UUID, case_id: uuid.UUID
 ) -> dict[str, Any]:
@@ -245,17 +256,21 @@ async def test_end_to_end_happy_path_has_no_pii_or_score_leakage(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _patch_task(monkeypatch, session_factory, document_store)
-    hooks: list[uuid.UUID] = []
-    monkeypatch.setattr(pipeline, "enqueue_automated_verification", hooks.append)
+    hooks: list[tuple[uuid.UUID, uuid.UUID]] = []
+    monkeypatch.setattr(
+        pipeline,
+        "enqueue_automated_verification",
+        lambda case_id, bank_id: hooks.append((case_id, bank_id)),
+    )
     token, case_id, bank_id = await _setup_case(
         api_client, bank_api_keys, seeded, session_factory, document_store
     )
     uploaded = _upload(api_client, token, _png_bytes())
     assert uploaded.status_code == 200, uploaded.text
 
-    assert await _run(bank_id, case_id) == CaseStatus.BIOMETRIC_VERIFICATION_PASSED.value
+    assert await _run(bank_id, case_id) == CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS.value
     snapshot = await _snapshot(session_factory, bank_id, case_id)
-    assert snapshot["status"] is CaseStatus.BIOMETRIC_VERIFICATION_PASSED
+    assert snapshot["status"] is CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS
     assert snapshot["stage"] == "biometric_result"
     assert snapshot["codes"] == []
 
@@ -278,7 +293,7 @@ async def test_end_to_end_happy_path_has_no_pii_or_score_leakage(
         AuditAction.BIOMETRIC_AUTOMATED_HANDOFF,
     ):
         assert action.value in actions
-    assert hooks == [case_id]
+    assert hooks == [(case_id, bank_id)]
     serialised = json.dumps(audits)
     assert _NAME not in serialised
     assert _VALID_ID not in serialised
@@ -397,9 +412,9 @@ async def test_liveness_branches(
     assert _upload(api_client, token, _png_bytes()).status_code == 200
     await _set_scenario(session_factory, bank_id, case_id, scenario)
 
-    assert await _run(bank_id, case_id) == expected_status.value
+    assert await _run(bank_id, case_id) == _expected_run_status(expected_status)
     snapshot = await _snapshot(session_factory, bank_id, case_id)
-    assert snapshot["status"] is expected_status
+    assert snapshot["status"] is _expected_snapshot_status(expected_status)
     assert snapshot["codes"] == [expected_code]
     attempts = await _attempts(session_factory, bank_id, case_id)
     assert attempts.get("liveness_face_match", 0) == expected_attempts
@@ -451,9 +466,9 @@ async def test_face_match_branches_and_similarity_telemetry(
     assert _upload(api_client, token, _png_bytes()).status_code == 200
     await _set_scenario(session_factory, bank_id, case_id, scenario)
 
-    assert await _run(bank_id, case_id) == expected_status.value
+    assert await _run(bank_id, case_id) == _expected_run_status(expected_status)
     snapshot = await _snapshot(session_factory, bank_id, case_id)
-    assert snapshot["status"] is expected_status
+    assert snapshot["status"] is _expected_snapshot_status(expected_status)
     assert snapshot["codes"] == [expected_code]
     rows = await _stage_rows(session_factory, case_id)
     assert [row["stage"] for row in rows] == ["selfie_quality", "liveness", "face_match"]
@@ -607,7 +622,7 @@ async def test_new_selfie_restarts_entire_pipeline(
     second_upload = _upload(api_client, token, _png_bytes((500, 500)))
     assert second_upload.status_code == 200
     assert second_upload.json()["version"] == 2
-    assert await _run(bank_id, case_id) == CaseStatus.BIOMETRIC_VERIFICATION_PASSED.value
+    assert await _run(bank_id, case_id) == CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS.value
 
     rows = await _stage_rows(session_factory, case_id)
     assert [row["stage"] for row in rows] == [
@@ -868,7 +883,7 @@ async def test_reviewer_resubmission_does_not_consume_retries(
         ) is CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS
         await session.commit()
 
-    assert await _run(bank_id, case_id) == CaseStatus.BIOMETRIC_VERIFICATION_PASSED.value
+    assert await _run(bank_id, case_id) == CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS.value
     assert await _attempts(session_factory, bank_id, case_id) == {}
     assert (await _snapshot(session_factory, bank_id, case_id))["uploads"] == 1
     actions = [row["action"] for row in await _audits(session_factory, case_id)]
@@ -888,8 +903,8 @@ async def test_duplicate_pipeline_delivery_is_a_noop(
         api_client, bank_api_keys, seeded, session_factory, document_store
     )
     assert _upload(api_client, token, _png_bytes()).status_code == 200
-    assert await _run(bank_id, case_id) == CaseStatus.BIOMETRIC_VERIFICATION_PASSED.value
-    assert await _run(bank_id, case_id) == CaseStatus.BIOMETRIC_VERIFICATION_PASSED.value
+    assert await _run(bank_id, case_id) == CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS.value
+    assert await _run(bank_id, case_id) == CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS.value
     assert len(await _stage_rows(session_factory, case_id)) == 4
     audits = await _audits(session_factory, case_id)
     noops = [
@@ -918,7 +933,7 @@ async def test_concurrent_pipeline_deliveries_execute_one_stage_set(
         _run(bank_id, case_id),
         _run(bank_id, case_id),
     )
-    assert all(status == CaseStatus.BIOMETRIC_VERIFICATION_PASSED.value for status in statuses)
+    assert all(status == CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS.value for status in statuses)
     assert len(await _stage_rows(session_factory, case_id)) == 4
 
 
@@ -1064,7 +1079,7 @@ async def test_concurrent_uploads_leave_one_active_selfie_and_one_pipeline_run(
         DocumentStatus.ACTIVE,
     ]
 
-    assert await _run(bank_id, case_id) == CaseStatus.BIOMETRIC_VERIFICATION_PASSED.value
+    assert await _run(bank_id, case_id) == CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS.value
     assert [row["stage"] for row in await _stage_rows(session_factory, case_id)] == list(
         _STAGE_ORDER
     )
@@ -1080,8 +1095,12 @@ async def test_end_to_end_http_retry_path_reaches_biometric_pass(
 ) -> None:
     """Client retries clear stale codes and still reach a clean biometric pass."""
     _patch_task(monkeypatch, session_factory, document_store)
-    hooks: list[uuid.UUID] = []
-    monkeypatch.setattr(pipeline, "enqueue_automated_verification", hooks.append)
+    hooks: list[tuple[uuid.UUID, uuid.UUID]] = []
+    monkeypatch.setattr(
+        pipeline,
+        "enqueue_automated_verification",
+        lambda case_id, bank_id: hooks.append((case_id, bank_id)),
+    )
     token, case_id, bank_id = await _setup_case(
         api_client, bank_api_keys, seeded, session_factory, document_store
     )
@@ -1111,8 +1130,8 @@ async def test_end_to_end_http_retry_path_reaches_biometric_pass(
     assert progress["required_action"] == "WAIT"
     assert progress["total_selfie_uploads"] == 3
 
-    assert await _run(bank_id, case_id) == CaseStatus.BIOMETRIC_VERIFICATION_PASSED.value
-    assert hooks == [case_id]
+    assert await _run(bank_id, case_id) == CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS.value
+    assert hooks == [(case_id, bank_id)]
     assert [row["stage"] for row in await _stage_rows(session_factory, case_id)] == [
         "selfie_quality",
         "selfie_quality",
@@ -1198,9 +1217,9 @@ async def test_liveness_threshold_boundaries(
     if scenario is not MockScenario.HAPPY:
         await _set_scenario(session_factory, bank_id, case_id, scenario, component="liveness")
 
-    assert await _run(bank_id, case_id) == expected_status.value
+    assert await _run(bank_id, case_id) == _expected_run_status(expected_status)
     snapshot = await _snapshot(session_factory, bank_id, case_id)
-    assert snapshot["status"] is expected_status
+    assert snapshot["status"] is _expected_snapshot_status(expected_status)
     if expected_code is not None:
         assert snapshot["codes"] == [expected_code]
     assert (await _attempts(session_factory, bank_id, case_id)).get("liveness_face_match", 0) == (
@@ -1249,7 +1268,7 @@ async def test_face_match_threshold_boundaries(
     if scenario is not MockScenario.HAPPY:
         await _set_scenario(session_factory, bank_id, case_id, scenario, component="face_match")
 
-    assert await _run(bank_id, case_id) == expected_status.value
+    assert await _run(bank_id, case_id) == _expected_run_status(expected_status)
     if expected_code is not None:
         assert (await _snapshot(session_factory, bank_id, case_id))["codes"] == [expected_code]
 
@@ -1286,7 +1305,7 @@ async def test_face_matcher_only_sees_liveness_checked_selfie(
 
     await _clear_scenario(session_factory, bank_id, case_id)
     assert _upload(api_client, token, _png_bytes((500, 500))).status_code == 200
-    assert await _run(bank_id, case_id) == CaseStatus.BIOMETRIC_VERIFICATION_PASSED.value
+    assert await _run(bank_id, case_id) == CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS.value
 
     compare_calls = [entry for entry in calls if entry[1] == "compare"]
     assert len(compare_calls) == 1
@@ -1352,7 +1371,7 @@ async def test_step8_1_outcome_mapping_regression(
     assert _upload(api_client, token, _png_bytes()).status_code == 200
     await _set_scenario(session_factory, bank_id, case_id, scenario, component=component)
 
-    assert await _run(bank_id, case_id) == expected_status.value
+    assert await _run(bank_id, case_id) == _expected_run_status(expected_status)
     assert (await _snapshot(session_factory, bank_id, case_id))["codes"] == [expected_code]
     assert (await _attempts(session_factory, bank_id, case_id)).get("liveness_face_match", 0) == (
         attempts

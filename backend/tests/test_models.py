@@ -30,6 +30,7 @@ EXPECTED_TENANT_TABLES = {
     "scoring_configs",
     "biometric_thresholds",
     "personal_info_corrections",
+    "external_scenario_overrides",
 }
 
 EXPECTED_PLATFORM_TABLES = {
@@ -38,6 +39,8 @@ EXPECTED_PLATFORM_TABLES = {
     "users",
     "audit_logs",
     "audit_chain_head",
+    "mock_gov_records",
+    "mock_blacklist_entries",
 }
 
 
