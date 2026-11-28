@@ -24,8 +24,10 @@ import json
 import os
 import time
 import uuid
+from datetime import UTC, datetime
 from io import BytesIO
 from typing import Any, cast
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 from PIL import Image
@@ -45,10 +47,13 @@ from app.modules.banks.service import create_api_key, create_bank
 from app.modules.cases.models import CaseStatus, StageResult, VerificationCase
 from app.modules.consent.notices import CONSENT_NOTICE_VERSION
 from app.modules.decisions.models import Decision
+from app.modules.delivery.models import DecisionDelivery
 from app.modules.scoring.defaults import DEFAULT_APPROVAL_THRESHOLD
 from app.modules.scoring.models import ScoreEvaluation, ScoringConfig
+from app.modules.sessions.models import SessionStatus
 
 API_BASE_URL = os.getenv("SMOKE_API_BASE_URL", "http://localhost:8000")
+MOCK_BANK_BASE_URL = os.getenv("SMOKE_MOCK_BANK_URL", "http://mock_bank:9000")
 FULL_NAME = "Smoke Applicant"
 DATE_OF_BIRTH = "1995-05-01"
 ADDRESS = "12 Nile Street, Cairo"
@@ -64,13 +69,31 @@ SCENARIOS: dict[str, dict[ExternalService, str]] = {
     "blacklist_id_match": {ExternalService.BLACKLIST: "id_match"},
     "government_not_found": {ExternalService.GOVERNMENT: "not_found"},
     "government_temporary_error": {ExternalService.GOVERNMENT: "temporary_error"},
+    # Consent is declined before a case exists; the signed CANCELLED decision
+    # is delivered exactly like the other terminal outcomes.
+    "consent_declined": {},
 }
 
-EXPECTED_STATUS: dict[str, str] = {
-    "happy": CaseStatus.VERIFIED.value,
-    "blacklist_id_match": CaseStatus.REJECTED.value,
-    "government_not_found": CaseStatus.PENDING_MANUAL_REVIEW.value,
-    "government_temporary_error": CaseStatus.PENDING_MANUAL_REVIEW.value,
+EXPECTED_OUTCOME: dict[str, str] = {
+    "happy": "verified",
+    "blacklist_id_match": "rejected",
+    "government_not_found": "pending_manual_review",
+    "government_temporary_error": "pending_manual_review",
+    "consent_declined": "cancelled",
+}
+
+CASE_STATUS_FOR_OUTCOME: dict[str, str] = {
+    "verified": CaseStatus.VERIFIED.value,
+    "rejected": CaseStatus.REJECTED.value,
+    "pending_manual_review": CaseStatus.PENDING_MANUAL_REVIEW.value,
+}
+
+CLIENT_OUTCOME_FOR_EXPECT: dict[str, str] = {
+    "verified": "VERIFIED",
+    "rejected": "VERIFICATION_REJECTED",
+    "pending_manual_review": "PENDING_REVIEW",
+    # A declined applicant has no case, so only the generic NONE is shown.
+    "cancelled": "NONE",
 }
 
 EXPECTED_REASON: dict[str, str] = {
@@ -78,6 +101,7 @@ EXPECTED_REASON: dict[str, str] = {
     "blacklist_id_match": "BLACKLIST_MATCH",
     "government_not_found": "GOV_RECORD_NOT_FOUND",
     "government_temporary_error": "GOV_UNAVAILABLE",
+    "consent_declined": ErrorCode.CONSENT_DECLINED.value,
 }
 
 FORBIDDEN_CLIENT_TOKENS = (
@@ -92,6 +116,7 @@ FORBIDDEN_CLIENT_TOKENS = (
     NATIONAL_ID,
 )
 CLIENT_PATH_PREFIX = "/client/"
+MOCK_CALLBACK_URL = "http://mock_bank:9000/webhook"
 
 
 def _png_bytes() -> bytes:
@@ -125,7 +150,7 @@ async def _request_json(
     return cast("dict[str, Any]", payload)
 
 
-async def _provision_bank(scenario: str) -> tuple[uuid.UUID, str]:
+async def _provision_bank(scenario: str, *, via_mock_bank: bool) -> tuple[uuid.UUID, str]:
     """Create a unique bank and raw API key through the platform-scoped service."""
     async with SessionFactory() as session:
         with platform_scope():
@@ -135,11 +160,28 @@ async def _provision_bank(scenario: str) -> tuple[uuid.UUID, str]:
                 name=f"Smoke Bank {scenario} {suffix}",
                 code=f"S9{suffix}",
                 allowed_redirect_urls=[RETURN_URL],
+                callback_url=MOCK_CALLBACK_URL if via_mock_bank else None,
                 default_language="en",
             )
             _, raw_key = await create_api_key(session, bank_id=bank.id, label="smoke-flow")
             await session.commit()
             return bank.id, raw_key
+
+
+async def _register_mock_application(client_reference: str, webhook_down: int) -> dict[str, Any]:
+    """Register the opaque application and arm dev-only webhook failures."""
+    async with httpx.AsyncClient(base_url=MOCK_BANK_BASE_URL, timeout=10.0) as client:
+        response = await client.post(
+            "/applications",
+            json={
+                "client_reference": client_reference,
+                "failures_remaining": webhook_down,
+            },
+        )
+    if response.status_code >= 400:
+        raise RuntimeError(f"Mock bank application registration failed: {response.text}")
+    payload: dict[str, Any] = response.json()
+    return payload
 
 
 async def _set_scenario(
@@ -189,24 +231,22 @@ async def _set_approval_threshold(bank_id: uuid.UUID, threshold: float | None) -
             await session.commit()
 
 
-def _expected_status(scenario: str, expect: str | None) -> str:
-    return expect if expect is not None else EXPECTED_STATUS[scenario]
+def _expected_outcome(scenario: str, expect: str | None) -> str:
+    return expect if expect is not None else EXPECTED_OUTCOME[scenario]
 
 
 def _expected_reason(
     *,
     scenario: str,
-    expect: str | None,
+    expect: str,
     approval_threshold: float | None,
 ) -> str:
     """Infer the one reason code a smoke run should observe internally."""
-    if expect == CaseStatus.VERIFIED.value:
-        return EXPECTED_REASON["happy"]
     scenario_reason = EXPECTED_REASON[scenario]
     if scenario_reason:
         return scenario_reason
     if (
-        expect == CaseStatus.PENDING_MANUAL_REVIEW.value
+        expect == "pending_manual_review"
         and approval_threshold is not None
         and approval_threshold > DEFAULT_APPROVAL_THRESHOLD
     ):
@@ -249,26 +289,48 @@ async def _poll(
     raise RuntimeError(f"Timed out waiting for {label}: {_progress_subset(last)}")
 
 
-async def _evidence(bank_id: uuid.UUID, case_id: uuid.UUID) -> dict[str, Any]:
+async def _evidence(
+    bank_id: uuid.UUID, session_id: uuid.UUID, case_id: uuid.UUID | None
+) -> dict[str, Any]:
+    """Collect platform-side evidence without ever logging payload bytes."""
     async with SessionFactory() as session:
         with tenant_scope(bank_id):
-            case = await session.get(VerificationCase, case_id)
-            assert case is not None
+            case = await session.get(VerificationCase, case_id) if case_id is not None else None
             rows = (
                 (await session.execute(select(StageResult).where(StageResult.case_id == case_id)))
                 .scalars()
                 .all()
+                if case_id is not None
+                else []
             )
             decisions = (
-                (await session.execute(select(Decision).where(Decision.case_id == case_id)))
+                (await session.execute(select(Decision).where(Decision.session_id == session_id)))
                 .scalars()
                 .all()
             )
-            evaluation = (
-                await session.execute(
-                    select(ScoreEvaluation).where(ScoreEvaluation.case_id == case_id)
+            decision_ids = [row.id for row in decisions]
+            deliveries = (
+                (
+                    await session.execute(
+                        select(DecisionDelivery).where(
+                            DecisionDelivery.decision_id.in_(decision_ids)
+                        )
+                    )
                 )
-            ).scalar_one_or_none()
+                .scalars()
+                .all()
+                if decision_ids
+                else []
+            )
+            evaluation = (
+                (
+                    await session.execute(
+                        select(ScoreEvaluation).where(ScoreEvaluation.case_id == case_id)
+                    )
+                ).scalar_one_or_none()
+                if case_id is not None
+                else None
+            )
             order = {stage: index for index, stage in enumerate(StageType)}
             stages = sorted(rows, key=lambda row: order.get(row.stage, len(order)))
             attempts: dict[str, int] = {}
@@ -292,19 +354,26 @@ async def _evidence(bank_id: uuid.UUID, case_id: uuid.UUID) -> dict[str, Any]:
             return {
                 "stages": [row.stage.value for row in stages],
                 "external_attempts": attempts,
-                "blacklist_status": case.blacklist_status,
-                "government_status": case.government_status,
+                "blacklist_status": case.blacklist_status if case is not None else None,
+                "government_status": case.government_status if case is not None else None,
+                "decision_ids": [str(value) for value in decision_ids],
                 "decision_outcomes": [row.decision.value for row in decisions],
+                "decision_kids": [row.signing_kid or "" for row in decisions],
                 "decision_reason_codes": [code for row in decisions for code in row.reason_codes],
                 "score_evaluation": score_breakdown,
+                "deliveries": [
+                    {
+                        "delivery_id": str(row.id),
+                        "status": row.status.value,
+                        "attempts": row.attempts,
+                        "last_status_code": row.last_status_code,
+                        "error_code": row.error_code,
+                    }
+                    for row in deliveries
+                ],
             }
 
 
-_EXPECTED_OUTCOME = {
-    CaseStatus.VERIFIED.value: "VERIFIED",
-    CaseStatus.PENDING_MANUAL_REVIEW.value: "PENDING_REVIEW",
-    CaseStatus.REJECTED.value: "VERIFICATION_REJECTED",
-}
 _STOP_STATUSES = frozenset(
     {
         CaseStatus.PENDING_MANUAL_REVIEW.value,
@@ -315,27 +384,120 @@ _STOP_STATUSES = frozenset(
 )
 
 
+def _iso_utc_now() -> str:
+    """Return a microsecond UTC timestamp ending in ``Z``."""
+    return datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+async def _wait_for_mock_decision(
+    session_id: str, *, timeout_seconds: float = 150.0
+) -> dict[str, Any]:
+    """Poll the independent receiver until the signed webhook is accepted."""
+    deadline = time.monotonic() + timeout_seconds
+    async with httpx.AsyncClient(base_url=MOCK_BANK_BASE_URL, timeout=10.0) as mock_client:
+        while time.monotonic() < deadline:
+            response = await mock_client.get(f"/decisions/{session_id}")
+            if response.status_code == 200:
+                body: dict[str, Any] = response.json()
+                return body
+            if response.status_code >= 400 and response.status_code != 404:
+                raise RuntimeError(f"Mock bank lookup failed: {response.text}")
+            await asyncio.sleep(0.5)
+    raise RuntimeError(f"Timed out waiting for mock bank decision {session_id}")
+
+
+async def _pull_non_final_state(
+    client: httpx.AsyncClient, session_id: uuid.UUID, raw_key: str
+) -> dict[str, Any]:
+    """Prove a non-final pull carries no signed payload or signature."""
+    body = await _request_json(
+        client,
+        "GET",
+        f"/bank/sessions/{session_id}/decision",
+        headers={"X-API-Key": raw_key},
+    )
+    if body.get("state") != "PENDING_REVIEW":
+        raise RuntimeError(f"Expected PENDING_REVIEW pull, got {body.get('state')}")
+    if "payload" in body or "signature" in body:
+        raise RuntimeError("A non-final pull disclosed signed decision material.")
+    return body
+
+
+async def _tamper_check(decision: dict[str, Any]) -> dict[str, Any]:
+    """Send a modified body with the original signature and prove rejection."""
+    payload = dict(decision["payload"])
+    original_outcome = str(payload["outcome"])
+    # Keep the canonical shape valid so the request reaches signature checking:
+    # reason_codes are only allowed for rejected/cancelled payloads.
+    if original_outcome == "rejected":
+        payload["outcome"] = "cancelled"
+    elif original_outcome == "cancelled":
+        payload["outcome"] = "rejected"
+    elif original_outcome == "verified":
+        payload["outcome"] = "pending_manual_review"
+    else:
+        payload["outcome"] = "verified"
+    body = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
+        "utf-8"
+    )
+    headers = {
+        "X-EKYC-Decision-Id": str(payload["decision_id"]),
+        "X-EKYC-Delivery-Id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"smoke-tamper-{uuid.uuid4()}")),
+        "X-EKYC-Timestamp": _iso_utc_now(),
+        "X-EKYC-Kid": str(decision["kid"]),
+        "X-EKYC-Signature": str(decision["signature"]),
+        "X-EKYC-Nonce": str(payload["nonce"]),
+    }
+    async with httpx.AsyncClient(base_url=MOCK_BANK_BASE_URL, timeout=10.0) as mock_client:
+        response = await mock_client.post("/webhook", content=body, headers=headers)
+        if response.status_code != 401:
+            raise RuntimeError(f"Tampered webhook was not rejected: {response.status_code}")
+        code = response.json().get("error", {}).get("code")
+        if code != "SIGNATURE_INVALID":
+            raise RuntimeError(f"Tampered webhook failed with unexpected code: {code}")
+        after = await mock_client.get(f"/decisions/{decision['session_id']}")
+        if after.status_code != 200 or after.json()["outcome"] != original_outcome:
+            raise RuntimeError("Tampered webhook changed the stored decision.")
+    return {
+        "status": "pass",
+        "http_status": response.status_code,
+        "error_code": code,
+        "stored_outcome_unchanged": True,
+    }
+
+
 async def _run(
     scenario: str,
     *,
     expect: str | None,
     ai_scenario: str | None,
     approval_threshold: float | None,
+    via_mock_bank: bool,
+    tamper_check: bool,
+    webhook_down: int,
 ) -> dict[str, Any]:
-    bank_id, raw_key = await _provision_bank(scenario)
+    outcome = _expected_outcome(scenario, expect)
+    client_reference = f"smoke-{scenario}-{uuid.uuid4()}"
+    bank_id, raw_key = await _provision_bank(scenario, via_mock_bank=via_mock_bank)
+    registration: dict[str, Any] | None = None
+    if via_mock_bank:
+        registration = await _register_mock_application(client_reference, webhook_down)
+
     client_responses: list[Any] = []
+    case_id: uuid.UUID | None = None
     async with httpx.AsyncClient(base_url=API_BASE_URL, timeout=30.0) as client:
         created = await _request_json(
             client,
             "POST",
             "/bank/sessions",
             json={
-                "client_reference": f"smoke-{scenario}-{uuid.uuid4()}",
+                "client_reference": client_reference,
                 "return_url": RETURN_URL,
                 "language": "en",
             },
             headers={"X-API-Key": raw_key},
         )
+        session_id = uuid.UUID(created["session_id"])
         redeemed = await _request_json(
             client,
             "POST",
@@ -345,118 +507,144 @@ async def _run(
         )
         token = redeemed["access_token"]
         client_headers = {"Authorization": f"Bearer {token}"}
-        await _request_json(
-            client,
-            "POST",
-            "/client/consent",
-            json={"decision": "accepted", "notice_version": CONSENT_NOTICE_VERSION},
-            headers=client_headers,
-            client_responses=client_responses,
-        )
-        personal = await _request_json(
-            client,
-            "POST",
-            "/client/personal-info",
-            json={
-                "full_name": FULL_NAME,
-                "date_of_birth": DATE_OF_BIRTH,
-                "address": ADDRESS,
-                "national_id": NATIONAL_ID,
-                "gender": GENDER,
-            },
-            headers=client_headers,
-            client_responses=client_responses,
-        )
-        case_id = uuid.UUID(personal["case_id"])
 
-        for service, value in SCENARIOS[scenario].items():
-            await _set_scenario(bank_id, case_id, service, value)
-        await _set_ai_scenario(bank_id, case_id, ai_scenario)
-        await _set_approval_threshold(bank_id, approval_threshold)
-
-        image = _png_bytes()
-        await _request_json(
-            client,
-            "POST",
-            "/client/id-document",
-            files={"file": ("id.png", image, "image/png")},
-            headers=client_headers,
-            client_responses=client_responses,
-        )
-        id_progress = await _poll(
-            client,
-            token,
-            "ID stage to finish",
-            lambda body: (
-                body.get("case_status") == CaseStatus.ID_VERIFICATION_PASSED.value
-                or body.get("case_status") in _STOP_STATUSES
-            ),
-            client_responses=client_responses,
-            timeout_seconds=120.0,
-        )
-        final = id_progress
-        if id_progress.get("case_status") == CaseStatus.ID_VERIFICATION_PASSED.value:
+        if scenario == "consent_declined":
             await _request_json(
                 client,
                 "POST",
-                "/client/biometric/start",
+                "/client/consent",
+                json={"decision": "declined", "notice_version": CONSENT_NOTICE_VERSION},
                 headers=client_headers,
                 client_responses=client_responses,
             )
-            await _request_json(
-                client,
-                "POST",
-                "/client/selfie",
-                files={"file": ("selfie.png", image, "image/png")},
-                headers=client_headers,
-                client_responses=client_responses,
-            )
-            started = await _poll(
+            final = await _poll(
                 client,
                 token,
-                "automated checks to start",
+                "cancelled session and untrusted redirect",
                 lambda body: (
-                    bool(body.get("automated_current_stage"))
+                    body.get("session_status") == SessionStatus.CANCELLED_CONSENT_DECLINED.value
+                    and bool((body.get("redirect") or {}).get("redirect_url"))
+                ),
+                client_responses=client_responses,
+                timeout_seconds=120.0,
+            )
+        else:
+            await _request_json(
+                client,
+                "POST",
+                "/client/consent",
+                json={"decision": "accepted", "notice_version": CONSENT_NOTICE_VERSION},
+                headers=client_headers,
+                client_responses=client_responses,
+            )
+            personal = await _request_json(
+                client,
+                "POST",
+                "/client/personal-info",
+                json={
+                    "full_name": FULL_NAME,
+                    "date_of_birth": DATE_OF_BIRTH,
+                    "address": ADDRESS,
+                    "national_id": NATIONAL_ID,
+                    "gender": GENDER,
+                },
+                headers=client_headers,
+                client_responses=client_responses,
+            )
+            case_id = uuid.UUID(personal["case_id"])
+
+            for service, value in SCENARIOS[scenario].items():
+                await _set_scenario(bank_id, case_id, service, value)
+            await _set_ai_scenario(bank_id, case_id, ai_scenario)
+            await _set_approval_threshold(bank_id, approval_threshold)
+
+            image = _png_bytes()
+            await _request_json(
+                client,
+                "POST",
+                "/client/id-document",
+                files={"file": ("id.png", image, "image/png")},
+                headers=client_headers,
+                client_responses=client_responses,
+            )
+            id_progress = await _poll(
+                client,
+                token,
+                "ID stage to finish",
+                lambda body: (
+                    body.get("case_status") == CaseStatus.ID_VERIFICATION_PASSED.value
                     or body.get("case_status") in _STOP_STATUSES
                 ),
                 client_responses=client_responses,
                 timeout_seconds=120.0,
             )
-            final = started
-            if started.get("case_status") not in _STOP_STATUSES:
-                expected_status = _expected_status(scenario, expect)
-                final = await _poll(
+            final = id_progress
+            if id_progress.get("case_status") == CaseStatus.ID_VERIFICATION_PASSED.value:
+                await _request_json(
+                    client,
+                    "POST",
+                    "/client/biometric/start",
+                    headers=client_headers,
+                    client_responses=client_responses,
+                )
+                await _request_json(
+                    client,
+                    "POST",
+                    "/client/selfie",
+                    files={"file": ("selfie.png", image, "image/png")},
+                    headers=client_headers,
+                    client_responses=client_responses,
+                )
+                started = await _poll(
                     client,
                     token,
-                    "terminal decision outcome",
-                    lambda body: body.get("case_status") == expected_status,
+                    "automated checks to start",
+                    lambda body: (
+                        bool(body.get("automated_current_stage"))
+                        or body.get("case_status") in _STOP_STATUSES
+                    ),
                     client_responses=client_responses,
-                    timeout_seconds=180.0,
+                    timeout_seconds=120.0,
                 )
+                final = started
+                if started.get("case_status") not in _STOP_STATUSES:
+                    expected_status = CASE_STATUS_FOR_OUTCOME[outcome]
+                    final = await _poll(
+                        client,
+                        token,
+                        "terminal decision outcome",
+                        lambda body: body.get("case_status") == expected_status,
+                        client_responses=client_responses,
+                        timeout_seconds=180.0,
+                    )
 
-    evidence = await _evidence(bank_id, case_id)
     for payload in client_responses:
         leaked_terms = internal_terms_in_payload(payload)
         if leaked_terms:
             raise RuntimeError(f"Client response leaked internal terms: {leaked_terms}")
     serialised = json.dumps(final, sort_keys=True)
-    leaked = [token for token in FORBIDDEN_CLIENT_TOKENS if token in serialised]
+    leaked = [term for term in FORBIDDEN_CLIENT_TOKENS if term in serialised]
     if leaked:
         raise RuntimeError("Client response leaked internal or personal data.")
 
-    expected_status = _expected_status(scenario, expect)
-    actual_status = final.get("case_status")
-    if actual_status != expected_status:
-        raise RuntimeError(f"Expected case status {expected_status}, got {actual_status}")
-    expected_outcome = _EXPECTED_OUTCOME[expected_status]
-    if final.get("verification_outcome") != expected_outcome:
+    expected_client_outcome = CLIENT_OUTCOME_FOR_EXPECT[outcome]
+    if final.get("verification_outcome") != expected_client_outcome:
         raise RuntimeError(
-            f"Expected client outcome {expected_outcome}, got {final.get('verification_outcome')}"
+            f"Expected client outcome {expected_client_outcome}, "
+            f"got {final.get('verification_outcome')}"
         )
+    redirect_info = final.get("redirect")
+    if not isinstance(redirect_info, dict) or not redirect_info.get("redirect_url"):
+        raise RuntimeError("Client response has no untrusted redirect hint.")
+    redirect_url = str(redirect_info["redirect_url"])
+    query = parse_qs(urlsplit(redirect_url).query)
+    if query != {"session_id": [str(session_id)], "outcome": [outcome]}:
+        raise RuntimeError(f"Unexpected client redirect query: {query}")
 
+    evidence = await _evidence(bank_id, session_id, case_id)
     expected_reason = _expected_reason(
         scenario=scenario,
-        expect=expect,
+        expect=outcome,
         approval_threshold=approval_threshold,
     )
     reasons = [
@@ -472,19 +660,52 @@ async def _run(
     if not expected_reason and reasons:
         raise RuntimeError(f"Unexpected decision reasons on happy path: {reasons}")
 
+    mock_decision: dict[str, Any] | None = None
+    pull_state: dict[str, Any] | None = None
+    tamper_result: dict[str, Any] | None = None
+    if via_mock_bank:
+        if outcome == "pending_manual_review":
+            pull_state = await _pull_non_final_state(client, session_id, raw_key)
+        else:
+            mock_decision = await _wait_for_mock_decision(str(session_id))
+            if mock_decision.get("signature_verified") is not True:
+                raise RuntimeError("Mock bank did not verify the decision signature.")
+            if mock_decision.get("outcome") != outcome:
+                raise RuntimeError(
+                    f"Expected mock bank outcome {outcome}, got {mock_decision.get('outcome')}"
+                )
+            if mock_decision.get("kid") not in evidence["decision_kids"]:
+                raise RuntimeError("Mock bank kid does not match the platform decision.")
+            delivery_ids = {row["delivery_id"] for row in evidence["deliveries"]}
+            if mock_decision.get("delivery_id") not in delivery_ids:
+                raise RuntimeError("Mock bank delivery id does not match the platform outbox.")
+            if int(mock_decision.get("delivery_attempts", 0)) < webhook_down + 1:
+                raise RuntimeError("Webhook-down injection was not retried to success.")
+            if tamper_check:
+                tamper_result = await _tamper_check(mock_decision)
+
+    platform_attempts = max((int(row["attempts"]) for row in evidence["deliveries"]), default=0)
+    mock_attempts = int(mock_decision["delivery_attempts"]) if mock_decision else 0
     return {
         "scenario": scenario,
+        "outcome": outcome,
         "bank_id": str(bank_id),
-        "case_id": str(case_id),
-        "expect": expected_status,
-        "overrides": {
-            "ai_scenario": ai_scenario,
-            "approval_threshold": approval_threshold,
-        },
+        "session_id": str(session_id),
+        "case_id": str(case_id) if case_id is not None else None,
+        "via_mock_bank": via_mock_bank,
+        "webhook_down": webhook_down,
+        "mock_application": registration,
+        "kid": mock_decision["kid"] if mock_decision else None,
+        "signature_verified": (mock_decision["signature_verified"] if mock_decision else None),
+        "delivery_attempts": max(platform_attempts, mock_attempts),
+        "client_redirect_url": redirect_url,
         "client": _progress_subset(final),
         "client_response_keys": sorted(final),
         "client_responses_checked": len(client_responses),
         "internal_evidence": evidence,
+        "mock_bank_decision": mock_decision,
+        "pull_state": pull_state,
+        "tamper_check": tamper_result,
         "tipping_off_check": "pass",
     }
 
@@ -495,6 +716,9 @@ async def _main(
     expect: str | None,
     ai_scenario: str | None,
     approval_threshold: float | None,
+    via_mock_bank: bool,
+    tamper_check: bool,
+    webhook_down: int,
 ) -> dict[str, Any]:
     """Run one scenario and dispose pooled connections on the same event loop."""
     try:
@@ -503,6 +727,9 @@ async def _main(
             expect=expect,
             ai_scenario=ai_scenario,
             approval_threshold=approval_threshold,
+            via_mock_bank=via_mock_bank,
+            tamper_check=tamper_check,
+            webhook_down=webhook_down,
         )
     finally:
         await engine.dispose()
@@ -513,8 +740,8 @@ def main() -> None:
     parser.add_argument("scenario", choices=sorted(SCENARIOS))
     parser.add_argument(
         "--expect",
-        choices=sorted(_EXPECTED_OUTCOME),
-        help="Override the default final case status for this scenario",
+        choices=sorted(CLIENT_OUTCOME_FOR_EXPECT),
+        help="Override the default final signed outcome for this scenario",
     )
     parser.add_argument(
         "--ai-scenario",
@@ -525,15 +752,41 @@ def main() -> None:
         type=float,
         help="Dev-only per-bank Step 10 approval threshold in [0, 1]",
     )
+    parser.add_argument(
+        "--via-mock-bank",
+        action="store_true",
+        help="Provision the dev mock bank callback and verify its accepted decision",
+    )
+    parser.add_argument(
+        "--tamper-check",
+        action="store_true",
+        help="Prove the mock bank rejects a modified body with the original signature",
+    )
+    parser.add_argument(
+        "--webhook-down",
+        type=int,
+        default=0,
+        metavar="N",
+        help="Dev-only: make the mock bank return 503 for the first N attempts",
+    )
     args = parser.parse_args()
     if args.ai_scenario is not None:
         parse_scenario(args.ai_scenario)  # fail fast with the shared allowed list
+    if args.webhook_down < 0:
+        parser.error("--webhook-down cannot be negative")
+    if args.webhook_down and not args.via_mock_bank:
+        parser.error("--webhook-down requires --via-mock-bank")
+    if args.tamper_check and not args.via_mock_bank:
+        parser.error("--tamper-check requires --via-mock-bank")
     result = asyncio.run(
         _main(
             args.scenario,
             expect=args.expect,
             ai_scenario=args.ai_scenario,
             approval_threshold=args.approval_threshold,
+            via_mock_bank=args.via_mock_bank,
+            tamper_check=args.tamper_check,
+            webhook_down=args.webhook_down,
         )
     )
     print(json.dumps(result, sort_keys=True))
