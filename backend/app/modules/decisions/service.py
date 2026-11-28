@@ -182,6 +182,13 @@ async def _create_delivery(session: AsyncSession, decision: Decision) -> Decisio
     )
     session.add(delivery)
     await session.flush()
+    if error_code is not None:
+        await _audit(
+            session,
+            action=AuditAction.CALLBACK_URL_REJECTED,
+            decision=decision,
+            metadata={"error_code": error_code, "transport": "http_outbox"},
+        )
     await _audit(
         session,
         action=AuditAction.DECISION_DELIVERY_QUEUED,

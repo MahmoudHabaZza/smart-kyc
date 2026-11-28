@@ -447,12 +447,15 @@ The bank pulls `GET /bank/sessions/{session_id}/decision` under its API key and
 independently verifies `{payload, signature, kid, algorithm}` against the JWKS.
 Unavailable, unsigned or expired decisions return `DECISION_NOT_AVAILABLE`. The
 applicant calls `GET /client/session/redirect` under the client JWT and receives
-a `303` to the exact registered `return_url` with only `decision_id`, `status`,
-`signature` and `kid`; no internal reason, screening result or score is
-disclosed. Audits use `decision_signed`, `signature_failed`,
-`signature_failed_persistent`, `decision_delivered`, `decision_delivery_failed`,
+a `303` to the exact registered `return_url` with only `session_id` and a
+lowercase `outcome`; `GET /client/session` carries the same untrusted hint under
+`redirect.redirect_url`. No signature, decision id, internal reason, screening
+result or score is disclosed. Audits use `decision_signed`, `signature_failed`,
+`signature_failed_persistent`, `decision_delivered`,
+`decision_delivery_attempted`, `decision_delivery_failed`,
 `decision_delivery_permanent_failure`, `decision_delivery_expired`,
-`decision_pulled` and `client_redirect_issued`.
+`callback_url_rejected`, `decision_pulled_by_bank` and
+`client_redirect_issued`.
 
 ## AI pipeline dispatch (Step 6)
 
@@ -540,9 +543,10 @@ metadata contains no personal data.
 Step 10: `decision_started`, `decision_scored`, `decision_verified`,
 `decision_manual_review` and `decision_delivery_queued`. Step 11A adds
 `decision_signed`, `signature_failed`, `signature_failed_persistent`,
-`decision_delivered`, `decision_delivery_failed`,
+`decision_delivered`, `decision_delivery_attempted`, `decision_delivery_failed`,
 `decision_delivery_permanent_failure`, `decision_delivery_expired`,
-`decision_pulled` and `client_redirect_issued`. Metadata contains only
+`callback_url_rejected`, `decision_pulled_by_bank` and
+`client_redirect_issued`. Metadata contains only
 outcomes, scores, stable codes, labels, ids and the queue/transport name.
 
 Metadata contains identifiers, version/key-version labels, status/reason codes,

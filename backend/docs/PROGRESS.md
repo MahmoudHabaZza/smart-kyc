@@ -1260,8 +1260,10 @@ virtual environment.
   documented example keys and private-host callbacks.
 - Audit actions: `decision_signed`, `signature_failed`,
   `signature_failed_persistent`, `decision_delivered`,
-  `decision_delivery_failed`, `decision_delivery_permanent_failure`,
-  `decision_delivery_expired`, `decision_pulled` and `client_redirect_issued`.
+  `decision_delivery_attempted`, `decision_delivery_failed`,
+  `decision_delivery_permanent_failure`, `decision_delivery_expired`,
+  `callback_url_rejected`, `decision_pulled_by_bank` and
+  `client_redirect_issued`.
   Reason/error codes added or reused: `CONSENT_DECLINED`, `SIGNATURE_FAILURE`,
   `SIGNATURE_FAILED_PERSISTENT`, `DECISION_NOT_AVAILABLE`,
   `CALLBACK_URL_MISSING` and `CALLBACK_UNSAFE`.

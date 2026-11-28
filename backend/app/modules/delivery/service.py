@@ -119,6 +119,12 @@ async def send_one_delivery(session: AsyncSession, delivery_id: uuid.UUID) -> bo
             delivery.next_attempt_at = None
             await _audit(
                 session,
+                action=AuditAction.CALLBACK_URL_REJECTED,
+                delivery=delivery,
+                metadata={"reason_code": ErrorCode.CALLBACK_UNSAFE.value},
+            )
+            await _audit(
+                session,
                 action=AuditAction.DECISION_DELIVERY_PERMANENT_FAILURE,
                 delivery=delivery,
                 metadata={"reason_code": ErrorCode.CALLBACK_UNSAFE.value},
@@ -163,6 +169,12 @@ async def send_one_delivery(session: AsyncSession, delivery_id: uuid.UUID) -> bo
                 error_type=type(exc).__name__,
             )
 
+        await _audit(
+            session,
+            action=AuditAction.DECISION_DELIVERY_ATTEMPTED,
+            delivery=delivery,
+            metadata={"attempt": delivery.attempts, "status_code": status_code},
+        )
         delivery.last_status_code = status_code
         if success:
             delivery.status = DeliveryStatus.SENT

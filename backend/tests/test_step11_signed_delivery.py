@@ -636,6 +636,62 @@ async def test_delivery_classification_and_http_contract(
     assert headers["X-EKYC-Nonce"] == decision.nonce
     assert captured["extensions"] == {"sni_hostname": "bank-a.example"}
     assert stored.last_status_code == status_code
+    async with session_factory() as session:
+        with platform_scope():
+            actions = (
+                (
+                    await session.execute(
+                        select(AuditLog.action).where(AuditLog.target_id == str(delivery.id))
+                    )
+                )
+                .scalars()
+                .all()
+            )
+    assert AuditAction.DECISION_DELIVERY_ATTEMPTED.value in actions
+
+
+async def test_missing_callback_url_is_audited_as_rejected(
+    session_factory: async_sessionmaker[AsyncSession],
+    seeded: dict[str, Any],
+) -> None:
+    """A bank without a callback still gets queued, rejected and audited."""
+    del seeded
+    async with session_factory() as session:
+        with platform_scope():
+            bank = await create_bank(session, name="No Callback Bank", code="NOCB")
+            await session.commit()
+
+    case = await _seed_case(session_factory, bank.id)
+    async with session_factory() as session:
+        with tenant_scope(bank.id):
+            decision = await decision_service.create_decision(
+                session,
+                bank_id=bank.id,
+                outcome=DecisionOutcome.VERIFIED,
+                case_id=case.id,
+                source=DecisionSource.AUTOMATED,
+            )
+            await session.commit()
+
+    async with session_factory() as session:
+        with platform_scope():
+            actions = (
+                (
+                    await session.execute(
+                        select(AuditLog.action).where(AuditLog.target_id == str(decision.id))
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            delivery = (
+                await session.execute(
+                    select(DecisionDelivery).where(DecisionDelivery.decision_id == decision.id)
+                )
+            ).scalar_one()
+    assert delivery.status is DeliveryStatus.PERMANENT_FAILURE
+    assert AuditAction.CALLBACK_URL_REJECTED.value in actions
+    assert AuditAction.DECISION_DELIVERY_QUEUED.value in actions
 
 
 async def test_expired_and_unsafe_deliveries_never_send(
@@ -764,6 +820,18 @@ async def test_bank_pull_returns_a_verifiable_signed_decision(
     assert body["kid"] == _ACTIVE_KID
     assert body["payload"]["decision_id"] == str(decision_id)
     assert verify_signature(canonical_json(body["payload"]), body["signature"], body["kid"])
+    async with session_factory() as session:
+        with platform_scope():
+            actions = (
+                (
+                    await session.execute(
+                        select(AuditLog.action).where(AuditLog.target_id == str(decision_id))
+                    )
+                )
+                .scalars()
+                .all()
+            )
+    assert AuditAction.DECISION_PULLED_BY_BANK.value in actions
 
     other = api_client.get(
         f"/bank/sessions/{session_id}/decision", headers=_bank_headers(bank_api_keys["b"])

@@ -100,7 +100,7 @@ async def get_signed_decision(
 
     await record(
         session,
-        action=AuditAction.DECISION_PULLED.value,
+        action=AuditAction.DECISION_PULLED_BY_BANK.value,
         target_type="decision",
         target_id=decision.id,
         bank_id=decision.bank_id,

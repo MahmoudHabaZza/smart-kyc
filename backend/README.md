@@ -651,14 +651,28 @@ Step 9: `automated_verification_started`, `completeness_passed`,
 Step 10: `decision_started`, `decision_scored`, `decision_verified`,
 `decision_manual_review` and `decision_delivery_queued`. Step 11A adds
 `decision_signed`, `signature_failed`, `signature_failed_persistent`,
-`decision_delivered`, `decision_delivery_failed`,
-`decision_delivery_permanent_failure`, `decision_delivery_expired`,
-`decision_pulled` and `client_redirect_issued`. The progress reports used
-UPPERCASE enum member labels, but the values persisted in `audit_logs.action`
-and accepted by `GET /audit/logs?action=...` are the exact lowercase snake_case
-strings above (namespaced values such as `ai.stage.started` use lowercase
-dot-separated snake_case segments). A test fails if any `AuditAction` constant
-breaks that convention.
+`decision_delivered`, `decision_delivery_attempted`,
+`decision_delivery_failed`, `decision_delivery_permanent_failure`,
+`decision_delivery_expired`, `callback_url_rejected`,
+`decision_pulled_by_bank` and `client_redirect_issued`. The progress reports
+used UPPERCASE enum member labels, but the values persisted in
+`audit_logs.action` and accepted by `GET /audit/logs?action=...` are the exact
+lowercase snake_case strings above (namespaced values such as `ai.stage.started`
+use lowercase dot-separated snake_case segments). A test fails if any
+`AuditAction` constant breaks that convention.
+
+Delivery audit mapping (all values lowercase snake_case):
+
+| Action | Emitted when | Metadata keys |
+| --- | --- | --- |
+| `decision_delivery_queued` | The outbox row is created atomically with the signature. | `delivery_id`, `transport` |
+| `decision_delivery_attempted` | Each HTTP attempt leaves the worker, before the outcome is applied. | `attempt`, `status_code` |
+| `callback_url_rejected` | The bank has no callback, or storage/send-time SSRF validation rejects it. | `error_code`, `transport` or `reason_code` |
+| `decision_pulled_by_bank` | An authenticated bank pulls a FINAL signed decision. | `decision_id`, `session_id`, `kid` |
+
+Related terminal events: `decision_delivered`, `decision_delivery_failed`,
+`decision_delivery_permanent_failure` and `decision_delivery_expired`. Metadata
+never includes payload bytes, webhook headers, response bodies or PII.
 
 Actions planned for later steps (documented now so we do not invent ad-hoc
 strings): `manual_review.opened` and `manual_review.submitted`.
