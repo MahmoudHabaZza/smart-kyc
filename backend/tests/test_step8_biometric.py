@@ -298,12 +298,12 @@ async def test_end_to_end_happy_path_has_no_pii_or_score_leakage(
 @pytest.mark.parametrize(
     ("scenario", "expected_code"),
     [
-        (MockScenario.SELFIE_NO_FACE, ErrorCode.SELFIE_FACE_NOT_PRESENT.value),
+        (MockScenario.SELFIE_NO_FACE, ErrorCode.SELFIE_NO_FACE.value),
         (MockScenario.SELFIE_FACE_NOT_VISIBLE, ErrorCode.SELFIE_FACE_NOT_VISIBLE.value),
         (MockScenario.SELFIE_LOW_RESOLUTION, ErrorCode.SELFIE_LOW_RESOLUTION.value),
-        (MockScenario.SELFIE_POOR_LIGHTING, ErrorCode.SELFIE_POOR_LIGHTING.value),
+        (MockScenario.SELFIE_POOR_LIGHTING, ErrorCode.SELFIE_TOO_DARK.value),
         (MockScenario.SELFIE_BLURRY, ErrorCode.SELFIE_BLURRY.value),
-        (MockScenario.SELFIE_FACE_NOT_CENTERED, ErrorCode.SELFIE_FACE_NOT_CENTERED.value),
+        (MockScenario.SELFIE_FACE_NOT_CENTERED, ErrorCode.SELFIE_FACE_OFF_CENTER.value),
     ],
 )
 async def test_every_selfie_quality_code_retries_with_biometric_group(
@@ -366,15 +366,15 @@ async def test_borderline_selfie_quality_is_manual_review_not_rejection(
     [
         (
             MockScenario.LIVENESS_SUSPICIOUS,
-            CaseStatus.RESUBMISSION_REQUIRED,
-            ErrorCode.LIVENESS_SUSPICIOUS.value,
-            1,
+            CaseStatus.PENDING_MANUAL_REVIEW,
+            ErrorCode.LIVENESS_SUSPECTED.value,
+            0,
         ),
         (
             MockScenario.LIVENESS_BORDERLINE,
-            CaseStatus.PENDING_MANUAL_REVIEW,
-            ErrorCode.LIVENESS_BORDERLINE.value,
-            0,
+            CaseStatus.RESUBMISSION_REQUIRED,
+            ErrorCode.LIVENESS_UNCERTAIN.value,
+            1,
         ),
     ],
 )
@@ -415,7 +415,7 @@ async def test_liveness_branches(
         (
             MockScenario.FACE_LOW,
             CaseStatus.RESUBMISSION_REQUIRED,
-            ErrorCode.FACE_MATCH_LOW.value,
+            ErrorCode.FACE_MISMATCH.value,
             1,
         ),
         (
@@ -518,7 +518,7 @@ async def test_shared_counter_exhaustion_rejects_once(
     )
     assert _upload(api_client, token, _png_bytes()).status_code == 200
     await _set_scenario(
-        session_factory, bank_id, case_id, MockScenario.LIVENESS_SUSPICIOUS, component="liveness"
+        session_factory, bank_id, case_id, MockScenario.LIVENESS_BORDERLINE, component="liveness"
     )
     assert await _run(bank_id, case_id) == CaseStatus.RESUBMISSION_REQUIRED.value
 
@@ -545,6 +545,44 @@ async def test_shared_counter_exhaustion_rejects_once(
     assert actions.count(AuditAction.RETRY_LIMIT_EXCEEDED.value) == 1
     blocked = _upload(api_client, token, _png_bytes())
     assert blocked.json()["error"]["code"] == ErrorCode.BIOMETRIC_NOT_ALLOWED.value
+
+
+async def test_third_borderline_liveness_attempt_rejects(
+    api_client: TestClient,
+    bank_api_keys: dict[str, str],
+    seeded: dict[str, Any],
+    session_factory: async_sessionmaker[AsyncSession],
+    document_store: EncryptedFileStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A borderline liveness result retries; the third attempt rejects directly."""
+    _patch_task(monkeypatch, session_factory, document_store)
+    token, case_id, bank_id = await _setup_case(
+        api_client, bank_api_keys, seeded, session_factory, document_store
+    )
+    await _set_scenario(
+        session_factory, bank_id, case_id, MockScenario.LIVENESS_BORDERLINE, component="liveness"
+    )
+
+    for attempt in (1, 2):
+        assert _upload(api_client, token, _png_bytes()).status_code == 200
+        assert await _run(bank_id, case_id) == CaseStatus.RESUBMISSION_REQUIRED.value
+        snapshot = await _snapshot(session_factory, bank_id, case_id)
+        assert snapshot["codes"] == [ErrorCode.LIVENESS_UNCERTAIN.value]
+        assert snapshot["group"] == ResubmissionGroup.BIOMETRIC.value
+        attempts = await _attempts(session_factory, bank_id, case_id)
+        assert attempts["liveness_face_match"] == attempt
+
+    assert _upload(api_client, token, _png_bytes()).status_code == 200
+    assert await _run(bank_id, case_id) == CaseStatus.REJECTED.value
+    assert (await _attempts(session_factory, bank_id, case_id))["liveness_face_match"] == 3
+    async with session_factory() as session:
+        with tenant_scope(bank_id):
+            decision = (
+                await session.execute(select(Decision).where(Decision.case_id == case_id))
+            ).scalar_one()
+            assert decision.reason_codes[0] == ErrorCode.RETRY_LIMIT_EXCEEDED.value
+            assert decision.signature is None
 
 
 async def test_new_selfie_restarts_entire_pipeline(
@@ -746,7 +784,7 @@ async def test_biometric_thresholds_are_per_bank_and_id_gates_untouched(
     assert await _run(bank_a, case_a) == CaseStatus.PENDING_MANUAL_REVIEW.value
     assert await _run(bank_b, case_b) == CaseStatus.RESUBMISSION_REQUIRED.value
     assert (await _snapshot(session_factory, bank_b, case_b))["codes"] == [
-        ErrorCode.FACE_MATCH_LOW.value
+        ErrorCode.FACE_MISMATCH.value
     ]
     async with session_factory() as session:
         with platform_scope():
@@ -820,7 +858,7 @@ async def test_reviewer_resubmission_does_not_consume_retries(
         api_client, bank_api_keys, seeded, session_factory, document_store
     )
     assert _upload(api_client, token, _png_bytes()).status_code == 200
-    await _set_scenario(session_factory, bank_id, case_id, MockScenario.LIVENESS_BORDERLINE)
+    await _set_scenario(session_factory, bank_id, case_id, MockScenario.LIVENESS_SUSPICIOUS)
     assert await _run(bank_id, case_id) == CaseStatus.PENDING_MANUAL_REVIEW.value
 
     await _clear_scenario(session_factory, bank_id, case_id)
@@ -914,7 +952,7 @@ async def test_counter_isolation_across_selfie_quality_and_liveness_face_match(
     await _clear_scenario(session_factory, bank_id, case_id)
     assert _upload(api_client, token, _png_bytes()).status_code == 200
     await _set_scenario(
-        session_factory, bank_id, case_id, MockScenario.LIVENESS_SUSPICIOUS, component="liveness"
+        session_factory, bank_id, case_id, MockScenario.LIVENESS_BORDERLINE, component="liveness"
     )
     assert await _run(bank_id, case_id) == CaseStatus.RESUBMISSION_REQUIRED.value
     assert await _attempts(session_factory, bank_id, case_id) == {

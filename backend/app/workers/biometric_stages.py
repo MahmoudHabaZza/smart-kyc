@@ -57,10 +57,10 @@ _QUALITY_THRESHOLD_KEYS: dict[str, str] = {
 _QUALITY_ERROR_CODES: dict[str, ErrorCode] = {
     "face_visibility": ErrorCode.SELFIE_FACE_NOT_VISIBLE,
     "resolution": ErrorCode.SELFIE_LOW_RESOLUTION,
-    "lighting": ErrorCode.SELFIE_POOR_LIGHTING,
+    "lighting": ErrorCode.SELFIE_TOO_DARK,
     "blur": ErrorCode.SELFIE_BLURRY,
-    "face_position": ErrorCode.SELFIE_FACE_NOT_CENTERED,
-    "face_presence": ErrorCode.SELFIE_FACE_NOT_PRESENT,
+    "face_position": ErrorCode.SELFIE_FACE_OFF_CENTER,
+    "face_presence": ErrorCode.SELFIE_NO_FACE,
 }
 
 
@@ -197,7 +197,12 @@ async def selfie_quality_stage(context: StageContext) -> StageOutcome:
 
 
 async def liveness_stage(context: StageContext) -> StageOutcome:
-    """Pass only confident liveness; suspicious retries, borderline reviews."""
+    """Pass only confident liveness; clearly suspicious goes to human review.
+
+    A borderline result is uncertain rather than suspicious: the applicant may
+    retry with a new selfie, consuming the shared ``liveness_face_match``
+    counter. A provider ERROR is handled before thresholds are read.
+    """
     component = AIComponent.LIVENESS
     image = await _document_bytes(context, kind=DocumentKind.SELFIE)
     result = await _call_provider(
@@ -213,17 +218,17 @@ async def liveness_stage(context: StageContext) -> StageOutcome:
         return StageOutcome(kind=StageOutcomeKind.PASSED, result=result)
     if result.status is AIStatus.FAIL or confidence <= thresholds["liveness_suspicious_max"]:
         return StageOutcome(
-            kind=StageOutcomeKind.RETRY_REQUIRED,
+            kind=StageOutcomeKind.MANUAL_REVIEW,
             result=result,
-            error_codes=(ErrorCode.LIVENESS_SUSPICIOUS.value,),
-            reason_code="LIVENESS_SUSPICIOUS",
+            error_codes=(ErrorCode.LIVENESS_SUSPECTED.value,),
+            reason_code="LIVENESS_SUSPECTED",
+            consume_retry=False,
         )
     return StageOutcome(
-        kind=StageOutcomeKind.MANUAL_REVIEW,
+        kind=StageOutcomeKind.RETRY_REQUIRED,
         result=result,
-        error_codes=(ErrorCode.LIVENESS_BORDERLINE.value,),
-        reason_code="LIVENESS_BORDERLINE",
-        consume_retry=False,
+        error_codes=(ErrorCode.LIVENESS_UNCERTAIN.value,),
+        reason_code="LIVENESS_UNCERTAIN",
     )
 
 
@@ -253,8 +258,8 @@ async def face_match_stage(context: StageContext) -> StageOutcome:
         return StageOutcome(
             kind=StageOutcomeKind.RETRY_REQUIRED,
             result=result,
-            error_codes=(ErrorCode.FACE_MATCH_LOW.value,),
-            reason_code="FACE_MATCH_LOW",
+            error_codes=(ErrorCode.FACE_MISMATCH.value,),
+            reason_code="FACE_MISMATCH",
         )
     return StageOutcome(
         kind=StageOutcomeKind.MANUAL_REVIEW,
