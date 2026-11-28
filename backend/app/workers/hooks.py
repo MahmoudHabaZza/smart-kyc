@@ -2,7 +2,12 @@
 
 Both hooks are called from after-commit callbacks, so the owning transaction is
 already durable when work is published. Step 9 dispatches the automated checks
-for real; the final decision hook stays log-only until Step 10 exists.
+and the Step 10 decision task for real; decision delivery stays log-only until
+the signing/callback step.
+
+Only an opaque case id crosses the queue boundary. The decision task resolves
+the tenant from the persisted case row rather than trusting a caller-supplied
+bank id.
 """
 
 from __future__ import annotations
@@ -29,5 +34,17 @@ def enqueue_automated_verification(case_id: uuid.UUID, bank_id: uuid.UUID) -> No
 
 
 def enqueue_decision(case_id: uuid.UUID) -> None:
-    """Log-only placeholder; Step 10 will own signing and callbacks."""
-    log.info("hook.enqueue_decision", case_id=str(case_id))
+    """Publish the Step 10 decision to the ``default`` queue after commit."""
+    from app.workers.tasks import run_decision
+
+    run_decision.apply_async(args=[str(case_id)], queue="default")
+    log.info(
+        "hook.enqueue_decision",
+        case_id=str(case_id),
+        queue="default",
+    )
+
+
+def enqueue_decision_delivery(case_id: uuid.UUID) -> None:
+    """Log-only placeholder for the later signing/callback delivery step."""
+    log.info("hook.enqueue_decision_delivery", case_id=str(case_id))

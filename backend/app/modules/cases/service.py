@@ -28,18 +28,55 @@ from app.modules.cases.state_machine import assert_valid_case_transition
 
 @asynccontextmanager
 async def case_tenant_scope(
-    session: AsyncSession, bank_id: uuid.UUID, case_id: uuid.UUID
+    session: AsyncSession,
+    bank_id: uuid.UUID,
+    case_id: uuid.UUID,
+    *,
+    for_update: bool = False,
 ) -> AsyncIterator[VerificationCase]:
     """Bind a background job to the bank that owns ``case_id``.
 
     Celery tasks pass both identifiers explicitly. The case is loaded under
     ``platform_scope`` (its bank is not known yet), checked against the
     caller-supplied bank id, and only then used to install the tenant context.
-    A mismatch fails closed with ``TenantAccessDeniedError``.
+    A mismatch fails closed with ``TenantAccessDeniedError``. ``for_update``
+    serialises competing finalisation attempts on PostgreSQL.
     """
     with platform_scope():
-        case = await session.get(VerificationCase, case_id)
+        if for_update:
+            case = (
+                await session.execute(
+                    select(VerificationCase).where(VerificationCase.id == case_id).with_for_update()
+                )
+            ).scalar_one_or_none()
+        else:
+            case = await session.get(VerificationCase, case_id)
     if case is None or case.bank_id != bank_id:
+        raise TenantAccessDeniedError()
+    with tenant_scope(case.bank_id):
+        yield case
+
+
+@asynccontextmanager
+async def case_scope_from_case(
+    session: AsyncSession,
+    case_id: uuid.UUID,
+    *,
+    for_update: bool = False,
+) -> AsyncIterator[VerificationCase]:
+    """Bind a job that only received an opaque case id to the owning tenant.
+
+    The decision hook deliberately publishes ``case_id`` alone so no caller can
+    choose a bank. The case row is loaded under the platform scope only long
+    enough to discover ``bank_id``; every later read/write happens inside the
+    tenant scope installed here.
+    """
+    with platform_scope():
+        statement = select(VerificationCase).where(VerificationCase.id == case_id)
+        if for_update:
+            statement = statement.with_for_update()
+        case = (await session.execute(statement)).scalar_one_or_none()
+    if case is None:
         raise TenantAccessDeniedError()
     with tenant_scope(case.bank_id):
         yield case

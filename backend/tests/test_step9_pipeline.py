@@ -774,25 +774,27 @@ def test_real_automated_dispatch_uses_the_default_queue(
     assert calls == [([str(bank_id), str(case_id)], "default")]
 
 
-def test_decision_hook_stays_log_only(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_decision_hook_dispatches_the_real_task(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.workers import hooks
 
     calls: list[Any] = []
     monkeypatch.setattr(
-        tasks.run_automated_verification,
+        tasks.run_decision,
         "apply_async",
-        lambda **kwargs: calls.append(kwargs),
+        lambda *, args, queue: calls.append((args, queue)),
     )
+    case_id = uuid.uuid4()
 
-    hooks.enqueue_decision(uuid.uuid4())
+    hooks.enqueue_decision(case_id)
 
-    assert calls == []
+    assert calls == [([str(case_id)], "default")]
 
 
 def test_watchdog_includes_the_automated_progress_status() -> None:
     from app.workers.tasks import _REDISPATCHABLE_STATUSES
 
     assert CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS in _REDISPATCHABLE_STATUSES
+    assert CaseStatus.DECISION_IN_PROGRESS in _REDISPATCHABLE_STATUSES
 
 
 async def test_attempt_counters_are_untouched_on_the_clean_path(

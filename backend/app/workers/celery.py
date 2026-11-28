@@ -35,6 +35,9 @@ celery_app.conf.update(
         # Step 9 external calls are I/O-bound, not model inference: they stay
         # on the default worker queue and scale independently of the AI queue.
         "app.workers.tasks.run_automated_verification": {"queue": "default"},
+        # Step 10 scoring is fast, pure and I/O-bound only for persistence; it
+        # shares the default queue with the other non-model tasks.
+        "app.workers.tasks.run_decision": {"queue": "default"},
     },
     task_soft_time_limit=settings.ai_task_soft_time_limit_seconds,
     task_time_limit=settings.ai_task_time_limit_seconds,

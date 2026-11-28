@@ -19,15 +19,41 @@ from weakref import WeakKeyDictionary
 from sqlalchemy import select
 
 from app.core.config import get_settings
-from app.core.enums import AuditAction, AuditActorType, StageType
+from app.core.enums import (
+    AuditAction,
+    AuditActorType,
+    DecisionOutcome,
+    DecisionSource,
+    StageType,
+)
+from app.core.errors import AppError, ErrorCode
+from app.core.logging import get_logger
 from app.core.time import as_utc
 from app.db.session import SessionFactory
 from app.db.tenancy import platform_scope, tenant_scope
 from app.db.transaction import queue_after_commit
 from app.modules.audit.service import record
-from app.modules.cases.models import CaseStatus, VerificationCase
-from app.modules.cases.service import case_tenant_scope, transition_case_status
+from app.modules.cases.models import CaseStatus, StageResult, VerificationCase
+from app.modules.cases.service import (
+    case_scope_from_case,
+    case_tenant_scope,
+    transition_case_status,
+)
+from app.modules.decisions.models import Decision
+from app.modules.scoring.engine import (
+    COMPONENT_STAGE_TYPES,
+    COMPONENTS,
+    ENGINE_VERSION,
+    Evaluation,
+    Evidence,
+    StageEvidence,
+    evaluate,
+    validate_scoring_config,
+)
+from app.modules.scoring.models import ScoreEvaluation, ScoringConfig
+from app.modules.sessions.models import SessionStatus, VerificationSession
 from app.modules.sessions.service import expire_stale_sessions
+from app.modules.sessions.state_machine import transition_session
 from app.storage.cleanup import delete_orphaned_files
 from app.storage.deps import get_document_store
 from app.workers.automated_stages import AUTOMATED_VERIFICATION_STAGES
@@ -46,6 +72,7 @@ from app.workers.pipeline import (
 # created on a loop that ``asyncio.run`` has already closed (notably Windows).
 _worker_loop: AbstractEventLoop | None = None
 _T = TypeVar("_T")
+log = get_logger(__name__)
 
 
 def _run_async(coro: Coroutine[Any, Any, _T]) -> _T:
@@ -256,11 +283,325 @@ def dispatch_automated_verification(bank_id: uuid.UUID, case_id: uuid.UUID) -> N
     enqueue_automated_verification(case_id, bank_id)
 
 
+_DECISION_READY_STATUSES = frozenset(
+    {CaseStatus.AUTOMATED_CHECKS_PASSED, CaseStatus.DECISION_IN_PROGRESS}
+)
+_DECISION_FINAL_STATUSES = frozenset(
+    {
+        CaseStatus.VERIFIED,
+        CaseStatus.PENDING_MANUAL_REVIEW,
+        CaseStatus.REJECTED,
+    }
+)
+
+
+async def _decision_evidence(session: Any, case: VerificationCase) -> Evidence:
+    """Adapt the latest persisted, PII-free stage rows into engine evidence."""
+    rows = (
+        (
+            await session.execute(
+                select(StageResult)
+                .where(StageResult.case_id == case.id)
+                .order_by(StageResult.created_at.asc(), StageResult.attempt_number.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    latest: dict[StageType, StageResult] = {}
+    for row in rows:
+        if row.stage in COMPONENT_STAGE_TYPES:
+            latest[row.stage] = row
+    return Evidence(
+        blacklist_status=case.blacklist_status,
+        government_status=case.government_status,
+        stages={
+            stage: StageEvidence(
+                stage=stage,
+                score=float(row.score),
+                status=row.status,
+                indicators=dict(row.indicators),
+            )
+            for stage, row in latest.items()
+        },
+    )
+
+
+def _failure_evaluation(code: ErrorCode, details: dict[str, Any]) -> Evaluation:
+    """Build the stable manual-review evaluation used on engine/config failure."""
+    return Evaluation(
+        outcome=DecisionOutcome.PENDING_MANUAL_REVIEW,
+        overall_score=0.0,
+        component_scores=dict.fromkeys(COMPONENTS, 0.0),
+        normalized_weights={},
+        thresholds={"error": details},
+        reason_codes=(code.value,),
+        risk_indicators=(),
+    )
+
+
+def _evaluation_row(
+    bank_id: uuid.UUID, case_id: uuid.UUID, evaluation: Evaluation
+) -> ScoreEvaluation:
+    """Create the immutable, PII-free evaluation record."""
+    return ScoreEvaluation(
+        bank_id=bank_id,
+        case_id=case_id,
+        outcome=evaluation.outcome,
+        overall_score=evaluation.overall_score,
+        component_scores=evaluation.component_scores,
+        normalized_weights=evaluation.normalized_weights,
+        thresholds=evaluation.thresholds,
+        reason_codes=list(evaluation.reason_codes),
+        risk_indicators=list(evaluation.risk_indicators),
+        engine_version=ENGINE_VERSION,
+    )
+
+
+async def _audit_decision(
+    session: Any,
+    *,
+    bank_id: uuid.UUID,
+    case_id: uuid.UUID,
+    action: AuditAction,
+    metadata: dict[str, Any],
+) -> None:
+    await record(
+        session,
+        action=action.value,
+        target_type="verification_case",
+        target_id=case_id,
+        bank_id=bank_id,
+        actor_type=AuditActorType.SYSTEM,
+        metadata=metadata,
+    )
+
+
+async def _finalize_evaluation(
+    session: Any,
+    *,
+    case: VerificationCase,
+    bank_id: uuid.UUID,
+    evaluation: Evaluation,
+) -> str:
+    """Persist the final status and VERIFIED Decision exactly once."""
+    case_id = case.id
+    if evaluation.outcome is DecisionOutcome.VERIFIED:
+        existing = (
+            await session.execute(select(Decision).where(Decision.case_id == case_id))
+        ).scalar_one_or_none()
+        if existing is None:
+            session.add(
+                Decision(
+                    bank_id=bank_id,
+                    case_id=case_id,
+                    decision=DecisionOutcome.VERIFIED,
+                    reason_codes=list(evaluation.reason_codes),
+                    breakdown={
+                        "engine_version": ENGINE_VERSION,
+                        "component_scores": evaluation.component_scores,
+                        "normalized_weights": evaluation.normalized_weights,
+                        "thresholds": evaluation.thresholds,
+                        "risk_indicators": list(evaluation.risk_indicators),
+                    },
+                    source=DecisionSource.AUTOMATED,
+                    # Signing and bank callbacks belong to a later step.
+                )
+            )
+            await session.flush()
+        await transition_case_status(session, case_id, CaseStatus.VERIFIED)
+        verification_session = await session.get(VerificationSession, case.session_id)
+        if (
+            verification_session is not None
+            and verification_session.status is not SessionStatus.COMPLETED
+        ):
+            transition_session(verification_session, SessionStatus.COMPLETED)
+        await _audit_decision(
+            session,
+            bank_id=bank_id,
+            case_id=case_id,
+            action=AuditAction.DECISION_VERIFIED,
+            metadata={"outcome": evaluation.outcome.value},
+        )
+        await _audit_decision(
+            session,
+            bank_id=bank_id,
+            case_id=case_id,
+            action=AuditAction.DECISION_DELIVERY_QUEUED,
+            metadata={"transport": "log_only"},
+        )
+        from app.workers.hooks import enqueue_decision_delivery
+
+        queue_after_commit(session, lambda: enqueue_decision_delivery(case_id))
+        final_status = CaseStatus.VERIFIED
+    else:
+        await transition_case_status(session, case_id, CaseStatus.PENDING_MANUAL_REVIEW)
+        await _audit_decision(
+            session,
+            bank_id=bank_id,
+            case_id=case_id,
+            action=AuditAction.DECISION_MANUAL_REVIEW,
+            metadata={
+                "reason_codes": list(evaluation.reason_codes),
+                "risk_indicators": list(evaluation.risk_indicators),
+            },
+        )
+        final_status = CaseStatus.PENDING_MANUAL_REVIEW
+    case.status = final_status
+    return final_status.value
+
+
+async def _run_decision(case_id: uuid.UUID) -> str:
+    """Evaluate one ready case in its own tenant scope and locked transaction."""
+    async with (
+        SessionFactory() as session,
+        case_scope_from_case(session, case_id, for_update=True) as case,
+    ):
+        bank_id = case.bank_id
+        if case.status in _DECISION_FINAL_STATUSES:
+            return case.status.value
+        if case.status not in _DECISION_READY_STATUSES:
+            log.warning(
+                "decision.status_skipped",
+                case_id=str(case_id),
+                status=case.status.value,
+            )
+            return case.status.value
+
+        if case.status is CaseStatus.AUTOMATED_CHECKS_PASSED:
+            await transition_case_status(session, case_id, CaseStatus.DECISION_IN_PROGRESS)
+            case.status = CaseStatus.DECISION_IN_PROGRESS
+            await _audit_decision(
+                session,
+                bank_id=bank_id,
+                case_id=case_id,
+                action=AuditAction.DECISION_STARTED,
+                metadata={"queue": "default"},
+            )
+
+        config_row = (
+            await session.execute(select(ScoringConfig).where(ScoringConfig.bank_id == bank_id))
+        ).scalar_one_or_none()
+        if config_row is None:
+            evaluation = _failure_evaluation(
+                ErrorCode.SCORING_CONFIG_INVALID,
+                {"reason": "missing_scoring_config"},
+            )
+        else:
+            evidence = await _decision_evidence(session, case)
+            try:
+                config = validate_scoring_config(
+                    config_row.weights,
+                    config_row.approval_threshold,
+                    config_row.decision_thresholds,
+                )
+                evaluation = evaluate(evidence, config)
+            except AppError as exc:
+                evaluation = _failure_evaluation(
+                    ErrorCode.SCORING_CONFIG_INVALID,
+                    dict(exc.details or {"reason": exc.code.value}),
+                )
+
+        stored = (
+            await session.execute(select(ScoreEvaluation).where(ScoreEvaluation.case_id == case_id))
+        ).scalar_one_or_none()
+        if stored is None:
+            session.add(_evaluation_row(bank_id, case_id, evaluation))
+            await session.flush()
+            await _audit_decision(
+                session,
+                bank_id=bank_id,
+                case_id=case_id,
+                action=AuditAction.DECISION_SCORED,
+                metadata={
+                    "outcome": evaluation.outcome.value,
+                    "overall_score": evaluation.overall_score,
+                    "reason_codes": list(evaluation.reason_codes),
+                },
+            )
+        else:
+            evaluation = Evaluation(
+                outcome=stored.outcome,
+                overall_score=stored.overall_score,
+                component_scores=dict(stored.component_scores),
+                normalized_weights=dict(stored.normalized_weights),
+                thresholds=dict(stored.thresholds),
+                reason_codes=tuple(stored.reason_codes),
+                risk_indicators=tuple(stored.risk_indicators),
+            )
+        result = await _finalize_evaluation(
+            session, case=case, bank_id=bank_id, evaluation=evaluation
+        )
+        await session.commit()
+        return result
+
+
+async def _finalize_decision_failure(case_id: uuid.UUID) -> str:
+    """Never auto-approve an unexpected decision-engine failure."""
+    async with (
+        SessionFactory() as session,
+        case_scope_from_case(session, case_id, for_update=True) as case,
+    ):
+        bank_id = case.bank_id
+        if case.status in _DECISION_FINAL_STATUSES:
+            return case.status.value
+        if case.status not in _DECISION_READY_STATUSES:
+            return case.status.value
+        evaluation = _failure_evaluation(
+            ErrorCode.AI_PROCESSING_FAILURE,
+            {"reason": "decision_engine_error"},
+        )
+        stored = (
+            await session.execute(select(ScoreEvaluation).where(ScoreEvaluation.case_id == case_id))
+        ).scalar_one_or_none()
+        if stored is None:
+            session.add(_evaluation_row(bank_id, case_id, evaluation))
+        await _audit_decision(
+            session,
+            bank_id=bank_id,
+            case_id=case_id,
+            action=AuditAction.DECISION_MANUAL_REVIEW,
+            metadata={
+                "reason_codes": list(evaluation.reason_codes),
+                "risk_indicators": [],
+            },
+        )
+        await transition_case_status(session, case_id, CaseStatus.PENDING_MANUAL_REVIEW)
+        case.status = CaseStatus.PENDING_MANUAL_REVIEW
+        await session.commit()
+        return case.status.value
+
+
+@celery_app.task(
+    name="app.workers.tasks.run_decision",
+    bind=True,
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+def run_decision(self: Any, case_id: str) -> str:  # Celery bind parameter
+    """Score one ready case on the ``default`` queue and fail safe on errors."""
+    del self
+    parsed_case = uuid.UUID(case_id)
+    try:
+        return _run_async(_run_decision(parsed_case))
+    except Exception:
+        log.exception("decision.engine_failure", case_id=case_id)
+        return _run_async(_finalize_decision_failure(parsed_case))
+
+
+def dispatch_decision(case_id: uuid.UUID) -> None:
+    """Watchdog recovery path for a lost decision dispatch."""
+    from app.workers.hooks import enqueue_decision
+
+    enqueue_decision(case_id)
+
+
 _REDISPATCHABLE_STATUSES = frozenset(
     {
         CaseStatus.ID_VERIFICATION_IN_PROGRESS,
         CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS,
         CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS,
+        CaseStatus.DECISION_IN_PROGRESS,
     }
 )
 
@@ -328,14 +669,18 @@ async def _redispatch_stuck_cases() -> int:
 
                     is_biometric = case.status is CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS
                     is_automated = case.status is CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS
+                    is_decision = case.status is CaseStatus.DECISION_IN_PROGRESS
 
                     def dispatch_now(
                         q_bank: uuid.UUID = bank_id,
                         q_case: uuid.UUID = case_id,
                         q_biometric: bool = is_biometric,
                         q_automated: bool = is_automated,
+                        q_decision: bool = is_decision,
                     ) -> None:
-                        if q_automated:
+                        if q_decision:
+                            dispatch_decision(q_case)
+                        elif q_automated:
                             dispatch_automated_verification(q_bank, q_case)
                         elif q_biometric:
                             biometric_upload.dispatch_biometric_verification(q_bank, q_case)
