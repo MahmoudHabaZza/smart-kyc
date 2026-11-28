@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import UTC, datetime
 from typing import Literal
@@ -53,15 +52,12 @@ from app.modules.client.service import (
     submit_personal_info,
 )
 from app.modules.consent.notices import ConsentNotice, get_notice
-from app.modules.decisions.models import Decision
 from app.modules.sessions.models import SessionStatus, VerificationSession
 from app.modules.sessions.service import (
     consume_session_token,
     find_session_by_token_hash,
     hash_session_token,
 )
-from app.modules.signing.payload import parse_expires_at
-from app.modules.signing.signer import encode_signature
 from app.storage.deps import get_document_store
 from app.storage.service import EncryptedFileStore
 
@@ -71,6 +67,7 @@ client_router = APIRouter(prefix="/client", tags=["client"])
 RequiredAction = Literal[
     "UPLOAD_NEW_ID_IMAGE", "CORRECT_PERSONAL_DATA", "CAPTURE_NEW_SELFIE", "WAIT", "NONE"
 ]
+RedirectOutcome = Literal["verified", "rejected", "pending_review", "cancelled"]
 
 
 class CreateSessionRequest(BaseModel):
@@ -107,6 +104,12 @@ class RedeemResponse(BaseModel):
     session_id: uuid.UUID
 
 
+class RedirectInfo(BaseModel):
+    """Untrusted return hint; the bank trusts only signed webhook/pull decisions."""
+
+    redirect_url: str
+
+
 class SessionStatusResponse(BaseModel):
     """Progress payload polled by the client frontend."""
 
@@ -135,6 +138,7 @@ class SessionStatusResponse(BaseModel):
     total_uploads_remaining: int = 0
     expires_at: datetime
     return_url: str | None
+    redirect: RedirectInfo | None = None
 
 
 class ConsentResponse(BaseModel):
@@ -316,6 +320,53 @@ def _verification_outcome(
     return "NONE"
 
 
+def _redirect_outcome(
+    entity: VerificationSession,
+    case: VerificationCase | None,
+) -> RedirectOutcome | None:
+    """Map terminal states to the four untrusted client redirect outcomes."""
+    if entity.status is SessionStatus.CANCELLED_CONSENT_DECLINED:
+        return "cancelled"
+    if case is not None:
+        if case.status is CaseStatus.VERIFIED:
+            return "verified"
+        if case.status is CaseStatus.REJECTED:
+            return "rejected"
+        if case.status is CaseStatus.PENDING_MANUAL_REVIEW:
+            return "pending_review"
+    # Pre-case rejections (for example retry-limit exhaustion) have no case row.
+    if entity.status is SessionStatus.REJECTED:
+        return "rejected"
+    return None
+
+
+async def _build_redirect_info(
+    session: AsyncSession,
+    entity: VerificationSession,
+    outcome: RedirectOutcome,
+) -> RedirectInfo | None:
+    """Build a redirect from the stored allow-listed URL, never from client input."""
+    registered_url = entity.return_url
+    if not registered_url:
+        return None
+    with platform_scope():
+        bank = await session.get(Bank, entity.bank_id)
+    if bank is None or registered_url not in bank.allowed_redirect_urls:
+        return None
+    parsed = urlsplit(registered_url)
+    query = urlencode({"session_id": str(entity.id), "outcome": outcome})
+    redirect_url = urlunsplit(
+        (
+            parsed.scheme,
+            parsed.netloc,
+            parsed.path,
+            f"{parsed.query}&{query}" if parsed.query else query,
+            "",
+        )
+    )
+    return RedirectInfo(redirect_url=redirect_url)
+
+
 @bank_router.post(
     "/sessions", response_model=CreateSessionResponse, summary="Start a verification session"
 )
@@ -461,6 +512,12 @@ async def get_session_status(
     mismatched_fields = list(case.id_mismatched_fields) if case is not None else []
     upload_count = case.id_upload_count if case is not None else 0
     selfie_upload_count = case.selfie_upload_count if case is not None else 0
+    redirect_outcome = _redirect_outcome(entity, case)
+    redirect = (
+        await _build_redirect_info(session, entity, redirect_outcome)
+        if redirect_outcome is not None
+        else None
+    )
     return SessionStatusResponse(
         session_id=entity.id,
         session_status=entity.status,
@@ -485,6 +542,7 @@ async def get_session_status(
         total_uploads_remaining=max(0, settings.max_total_id_uploads - upload_count),
         expires_at=entity.expires_at,
         return_url=entity.return_url,
+        redirect=redirect,
     )
 
 
@@ -497,52 +555,27 @@ async def client_session_redirect(
     context: ClientContext = Depends(get_client_session_context),
     session: AsyncSession = Depends(get_db_session),
 ) -> RedirectResponse:
-    """Hand only an opaque signed-status envelope back to the registered URL."""
+    """Redirect to the registered URL with only a session id and generic outcome."""
     entity = context.verification_session
-    with platform_scope():
-        bank = await session.get(Bank, entity.bank_id)
-    registered_url = entity.return_url
-    if bank is None or not registered_url or registered_url not in bank.allowed_redirect_urls:
+    case = (
+        await session.execute(
+            select(VerificationCase).where(VerificationCase.session_id == entity.id)
+        )
+    ).scalar_one_or_none()
+    outcome = _redirect_outcome(entity, case)
+    if outcome is None:
+        raise AppError(
+            ErrorCode.DECISION_NOT_AVAILABLE,
+            "The verification is not finished yet.",
+            status_code=409,
+        )
+    redirect_info = await _build_redirect_info(session, entity, outcome)
+    if redirect_info is None:
         raise AppError(
             ErrorCode.SESSION_INVALID,
             "This session has no registered return URL.",
             status_code=409,
         )
-    decision = (
-        await session.execute(select(Decision).where(Decision.session_id == entity.id))
-    ).scalar_one_or_none()
-    if decision is None or decision.signature is None or not decision.payload:
-        raise AppError(
-            ErrorCode.DECISION_NOT_AVAILABLE,
-            "The verification decision is not available yet.",
-            status_code=409,
-        )
-    expiry = parse_expires_at(json.loads(decision.payload))
-    if expiry is not None and datetime.now(UTC) > as_utc(expiry):
-        raise AppError(
-            ErrorCode.DECISION_NOT_AVAILABLE,
-            "The signed decision is no longer valid.",
-            status_code=409,
-        )
-
-    parsed = urlsplit(registered_url)
-    query = urlencode(
-        {
-            "decision_id": str(decision.id),
-            "status": decision.decision.value,
-            "signature": encode_signature(decision.signature),
-            "kid": decision.signing_kid or "",
-        }
-    )
-    redirect_url = urlunsplit(
-        (
-            parsed.scheme,
-            parsed.netloc,
-            parsed.path,
-            f"{parsed.query}&{query}" if parsed.query else query,
-            "",
-        )
-    )
     await record(
         session,
         action=AuditAction.CLIENT_REDIRECT_ISSUED.value,
@@ -550,10 +583,10 @@ async def client_session_redirect(
         target_id=entity.id,
         bank_id=entity.bank_id,
         actor_type=AuditActorType.SYSTEM,
-        metadata={"decision_id": str(decision.id), "status": decision.decision.value},
+        metadata={"session_id": str(entity.id), "outcome": outcome},
     )
     await session.commit()
-    return RedirectResponse(redirect_url, status_code=303)
+    return RedirectResponse(redirect_info.redirect_url, status_code=303)
 
 
 @client_router.get(

@@ -18,6 +18,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.disclosure import assert_no_internal_automated_terms
 from app.core.enums import AuditAction, DecisionOutcome, DecisionSource
 from app.core.errors import AppError, ErrorCode
 from app.db.tenancy import platform_scope, tenant_scope
@@ -25,6 +26,8 @@ from app.modules.audit.models import AuditLog
 from app.modules.banks.service import create_bank
 from app.modules.cases.models import CaseStatus, VerificationCase
 from app.modules.cases.state_machine import transition_case
+from app.modules.client.router import SessionStatusResponse
+from app.modules.client.security import create_client_token
 from app.modules.consent.notices import CONSENT_NOTICE_VERSION
 from app.modules.decisions import router as decisions_router
 from app.modules.decisions import service as decision_service
@@ -823,9 +826,101 @@ async def test_consent_decline_signs_cancellation_and_redirects_safely(
         "bank-a.example",
         "/return",
     )
-    assert set(parse_qs(location.query)) == {"decision_id", "status", "signature", "kid"}
-    assert parse_qs(location.query)["status"] == [DecisionOutcome.CANCELLED.value]
+    assert set(parse_qs(location.query)) == {"session_id", "outcome"}
+    assert parse_qs(location.query) == {"session_id": [session_id], "outcome": ["cancelled"]}
     assert location.fragment == ""
+
+    status_response = api_client.get("/client/session", headers=_client_headers(token))
+    assert status_response.status_code == 200, status_response.text
+    redirect_info = status_response.json()["redirect"]
+    assert set(redirect_info) == {"redirect_url"}
+    status_redirect = urlsplit(redirect_info["redirect_url"])
+    assert parse_qs(status_redirect.query) == {
+        "session_id": [session_id],
+        "outcome": ["cancelled"],
+    }
+    for forbidden in ("decision_id", "signature", "kid", "reason", "score", "threshold"):
+        assert forbidden not in json.dumps(status_response.json()).lower()
+
+
+@pytest.mark.parametrize(
+    ("case_status", "session_status", "outcome"),
+    [
+        (CaseStatus.VERIFIED, None, "verified"),
+        (CaseStatus.REJECTED, None, "rejected"),
+        (CaseStatus.PENDING_MANUAL_REVIEW, None, "pending_review"),
+        (
+            CaseStatus.ID_VERIFICATION_IN_PROGRESS,
+            SessionStatus.CANCELLED_CONSENT_DECLINED,
+            "cancelled",
+        ),
+    ],
+)
+async def test_client_redirect_object_is_minimal_for_every_outcome(
+    api_client: TestClient,
+    session_factory: async_sessionmaker[AsyncSession],
+    seeded: dict[str, Any],
+    case_status: CaseStatus,
+    session_status: SessionStatus | None,
+    outcome: str,
+) -> None:
+    """The return hint carries only a session id and one of four generic outcomes."""
+    case = await _seed_case(session_factory, seeded["bank_a"], status=case_status)
+    async with session_factory() as session:
+        with tenant_scope(seeded["bank_a"]):
+            entity = await session.get(VerificationSession, case.session_id)
+            assert entity is not None
+            entity.return_url = _RETURN_URL
+            if session_status is not None:
+                entity.status = session_status
+            await session.commit()
+
+    headers = _client_headers(create_client_token(case.session_id))
+    response = api_client.get("/client/session", headers=headers)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert set(body) == set(SessionStatusResponse.model_fields)
+    assert_no_internal_automated_terms(body)
+    redirect = body["redirect"]
+    assert set(redirect) == {"redirect_url"}
+    parsed = urlsplit(redirect["redirect_url"])
+    assert (parsed.scheme, parsed.netloc, parsed.path) == (
+        "https",
+        "bank-a.example",
+        "/return",
+    )
+    assert parse_qs(parsed.query) == {"session_id": [str(case.session_id)], "outcome": [outcome]}
+
+    redirect_response = api_client.get(
+        "/client/session/redirect", headers=headers, follow_redirects=False
+    )
+    assert redirect_response.status_code == 303
+    location = urlsplit(redirect_response.headers["location"])
+    assert parse_qs(location.query) == parse_qs(parsed.query)
+
+
+async def test_client_redirect_never_trusts_an_unregistered_url(
+    api_client: TestClient,
+    session_factory: async_sessionmaker[AsyncSession],
+    seeded: dict[str, Any],
+) -> None:
+    """A URL not on the bank's allow-list produces neither a hint nor a 303."""
+    case = await _seed_case(session_factory, seeded["bank_a"], status=CaseStatus.REJECTED)
+    async with session_factory() as session:
+        with tenant_scope(seeded["bank_a"]):
+            entity = await session.get(VerificationSession, case.session_id)
+            assert entity is not None
+            entity.return_url = "https://attacker.example/steal"
+            await session.commit()
+
+    headers = _client_headers(create_client_token(case.session_id))
+    response = api_client.get("/client/session", headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.json()["redirect"] is None
+    redirect_response = api_client.get(
+        "/client/session/redirect", headers=headers, follow_redirects=False
+    )
+    assert redirect_response.status_code == 409
 
 
 async def test_client_never_receives_internal_reason_codes(
@@ -852,8 +947,6 @@ async def test_client_never_receives_internal_reason_codes(
                 case_id=case.id,
             )
             await session.commit()
-
-    from app.modules.client.security import create_client_token
 
     response = api_client.get(
         "/client/session", headers=_client_headers(create_client_token(case.session_id))
