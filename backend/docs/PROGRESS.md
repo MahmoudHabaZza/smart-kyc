@@ -583,12 +583,12 @@ virtual environment.
     `b3f8d5a1c7e2`, `d7e9b4c1a3f6`, `e4b7c1a9d3f2`.
   - Verification note: `alembic heads` was checked and the full test suite
     passed; no full PostgreSQL upgrade/downgrade cycle was run for Step 8.
-- Tests after Step 8 (including Step 8.1): **383 passed** with `pytest -q`; the
-  Step 8 client, biometric, threshold and file-validation subset is **69 passed**.
+- Tests after Step 8 housekeeping: **393 passed** with `pytest -q`; the
+  Step 8 client, biometric, threshold and file-validation subset is **79 passed**.
 - Quality gates: `ruff check .` passed, `ruff format --check .` passed
   (148 files), `mypy app` passed (103 source files).
 - Test coverage:
-  - `tests/test_step8_biometric.py` (20 tests) covers the ordered mock stages,
+  - `tests/test_step8_biometric.py` (30 tests) covers the ordered mock stages,
     every quality/liveness/face-match branch, provider ERROR/timeout, shared
     retry exhaustion, full restart on a new selfie, bank-scoped duplicate hash,
     total-upload cap, per-bank thresholds, invalid threshold fail-loud,
@@ -810,3 +810,46 @@ virtual environment.
   failing indicator goes to manual review (`SELFIE_QUALITY_INSUFFICIENT`).
 - No new migration, endpoint, status or setting. The annotated
   `step-8-biometric` tag was moved to this final documentation commit.
+
+### Step 8.2 — Housekeeping: migration cycle and requested evidence
+
+- Commits:
+  - `test(step-8.2): add boundary and provider-order regression tests`
+  - `docs(step-8.2): record migration cycle and boundary evidence` (this commit)
+- The `step-8-biometric` tag stays on `ebcb30b`; housekeeping does not move it.
+- Full PostgreSQL migration cycle on a fresh temporary `kyc_migration_step8`
+  database with Docker PostgreSQL 16: `alembic upgrade head` applied all eleven
+  revisions through `e4b7c1a9d3f2`; `alembic check` reported
+  `No new upgrade operations detected.`; `alembic downgrade base` reversed all
+  eleven; a second `alembic upgrade head` reapplied them; the second
+  `alembic check` again reported `No new upgrade operations detected.` and
+  `alembic current` showed `e4b7c1a9d3f2 (head)`. The temporary database was
+  dropped. The retained PostgreSQL enum labels caused no downgrade failure.
+- Requested Step 8 evidence (exact test names):
+  1. Liveness boundaries (score == `liveness_suspicious_max`, == `liveness_pass_min`
+     and strictly in between):
+     `tests/test_step8_biometric.py::test_liveness_threshold_boundaries`.
+  2. Face-match boundaries (similarity == `face_match_ambiguous_min` and ==
+     `face_match_match_min`):
+     `tests/test_step8_biometric.py::test_face_match_threshold_boundaries`.
+  3. The face matcher never receives an image that skipped liveness:
+     `tests/test_step8_biometric.py::test_face_matcher_only_sees_liveness_checked_selfie`.
+     It records every provider call, asserts no `compare` after a borderline
+     retry, and after a new selfie asserts the compared selfie bytes equal those
+     of the immediately preceding liveness `analyze` call. The full-restart
+     history is also covered by
+     `::test_new_selfie_restarts_entire_pipeline`.
+  4. ID and biometric counters never mix:
+     `tests/test_step8_biometric.py::test_counter_isolation_across_selfie_quality_and_liveness_face_match`,
+     `::test_shared_counter_exhaustion_rejects_once`, `::test_third_borderline_liveness_attempt_rejects`
+     and the Step 7 `::test_correction_endpoint_reencrypts_history_and_redispatchs`
+     counter-map assertion (only `data_correction` changes on correction).
+  5. Threshold validation fails loudly:
+     `tests/test_step8_biometric.py::test_invalid_bank_threshold_fails_loudly_without_a_pass`
+     and `tests/test_step8_thresholds.py::test_inconsistent_biometric_thresholds_fail_loudly`.
+  - Step 8.1 mapping regression:
+    `tests/test_step8_biometric.py::test_step8_1_outcome_mapping_regression`
+    (suspicious/ambiguous → manual review, uncertain/low → retry) plus
+    `::test_third_borderline_liveness_attempt_rejects`.
+- No new migration, endpoint, status or setting; no remote was added and nothing
+  was pushed.
