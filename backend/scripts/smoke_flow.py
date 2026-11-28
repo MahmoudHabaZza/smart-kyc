@@ -31,7 +31,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 from PIL import Image
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.ai.scenario_store import ALL_COMPONENTS
 from app.ai.scenario_store import set_override as set_ai_override
@@ -303,8 +303,13 @@ async def _evidence(
                 if case_id is not None
                 else []
             )
+            # Case-based decisions (including unsigned manual reviews) may not
+            # carry session_id; consent declines have no case_id. Collect both.
+            decision_filters = [Decision.session_id == session_id]
+            if case_id is not None:
+                decision_filters.append(Decision.case_id == case_id)
             decisions = (
-                (await session.execute(select(Decision).where(Decision.session_id == session_id)))
+                (await session.execute(select(Decision).where(or_(*decision_filters))))
                 .scalars()
                 .all()
             )
