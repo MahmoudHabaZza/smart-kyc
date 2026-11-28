@@ -490,6 +490,7 @@ async def _run(
 
     client_responses: list[Any] = []
     case_id: uuid.UUID | None = None
+    pull_state: dict[str, Any] | None = None
     async with httpx.AsyncClient(base_url=API_BASE_URL, timeout=30.0) as client:
         created = await _request_json(
             client,
@@ -622,6 +623,10 @@ async def _run(
                         client_responses=client_responses,
                         timeout_seconds=180.0,
                     )
+        if via_mock_bank and outcome == "pending_manual_review":
+            # The bank API client is still open here; a pending review has
+            # no signed delivery for the mock receiver to verify.
+            pull_state = await _pull_non_final_state(client, session_id, raw_key)
 
     for payload in client_responses:
         leaked_terms = internal_terms_in_payload(payload)
@@ -669,28 +674,24 @@ async def _run(
         raise RuntimeError(f"Unexpected decision reasons on happy path: {reasons}")
 
     mock_decision: dict[str, Any] | None = None
-    pull_state: dict[str, Any] | None = None
     tamper_result: dict[str, Any] | None = None
-    if via_mock_bank:
-        if outcome == "pending_manual_review":
-            pull_state = await _pull_non_final_state(client, session_id, raw_key)
-        else:
-            mock_decision = await _wait_for_mock_decision(str(session_id))
-            if mock_decision.get("signature_verified") is not True:
-                raise RuntimeError("Mock bank did not verify the decision signature.")
-            if mock_decision.get("outcome") != outcome:
-                raise RuntimeError(
-                    f"Expected mock bank outcome {outcome}, got {mock_decision.get('outcome')}"
-                )
-            if mock_decision.get("kid") not in evidence["decision_kids"]:
-                raise RuntimeError("Mock bank kid does not match the platform decision.")
-            delivery_ids = {row["delivery_id"] for row in evidence["deliveries"]}
-            if mock_decision.get("delivery_id") not in delivery_ids:
-                raise RuntimeError("Mock bank delivery id does not match the platform outbox.")
-            if int(mock_decision.get("delivery_attempts", 0)) < webhook_down + 1:
-                raise RuntimeError("Webhook-down injection was not retried to success.")
-            if tamper_check:
-                tamper_result = await _tamper_check(mock_decision)
+    if via_mock_bank and outcome != "pending_manual_review":
+        mock_decision = await _wait_for_mock_decision(str(session_id))
+        if mock_decision.get("signature_verified") is not True:
+            raise RuntimeError("Mock bank did not verify the decision signature.")
+        if mock_decision.get("outcome") != outcome:
+            raise RuntimeError(
+                f"Expected mock bank outcome {outcome}, got {mock_decision.get('outcome')}"
+            )
+        if mock_decision.get("kid") not in evidence["decision_kids"]:
+            raise RuntimeError("Mock bank kid does not match the platform decision.")
+        delivery_ids = {row["delivery_id"] for row in evidence["deliveries"]}
+        if mock_decision.get("delivery_id") not in delivery_ids:
+            raise RuntimeError("Mock bank delivery id does not match the platform outbox.")
+        if int(mock_decision.get("delivery_attempts", 0)) < webhook_down + 1:
+            raise RuntimeError("Webhook-down injection was not retried to success.")
+        if tamper_check:
+            tamper_result = await _tamper_check(mock_decision)
 
     platform_attempts = max((int(row["attempts"]) for row in evidence["deliveries"]), default=0)
     mock_attempts = int(mock_decision["delivery_attempts"]) if mock_decision else 0
