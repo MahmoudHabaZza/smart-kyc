@@ -44,7 +44,7 @@ from app.modules.decisions.models import Decision
 from app.modules.scoring.models import BiometricThreshold, ScoringConfig
 from app.modules.sessions.models import VerificationSession
 from app.storage.service import EncryptedFileStore
-from app.workers import pipeline, tasks
+from app.workers import biometric_stages, pipeline, tasks
 from tests.test_step8_client import (
     _case_via_api,
     _headers,
@@ -1125,3 +1125,235 @@ async def test_end_to_end_http_retry_path_reaches_biometric_pass(
         "selfie_quality": 1,
     }
     assert (await _snapshot(session_factory, bank_id, case_id))["uploads"] == 3
+
+
+async def _set_biometric_thresholds(
+    session_factory: async_sessionmaker[AsyncSession],
+    bank_id: uuid.UUID,
+    **updates: float,
+) -> None:
+    async with session_factory() as session:
+        with platform_scope():
+            row = (
+                await session.execute(
+                    select(BiometricThreshold).where(BiometricThreshold.bank_id == bank_id)
+                )
+            ).scalar_one()
+            row.thresholds = {**row.thresholds, **updates}
+            await session.commit()
+
+
+@pytest.mark.parametrize(
+    ("suspicious_max", "pass_min", "scenario", "expected_status", "expected_code", "attempts"),
+    [
+        (
+            0.15,
+            0.80,
+            MockScenario.LIVENESS_SUSPICIOUS,
+            CaseStatus.PENDING_MANUAL_REVIEW,
+            ErrorCode.LIVENESS_SUSPECTED.value,
+            0,
+        ),
+        (
+            0.40,
+            0.95,
+            MockScenario.HAPPY,
+            CaseStatus.BIOMETRIC_VERIFICATION_PASSED,
+            None,
+            0,
+        ),
+        (
+            0.40,
+            0.96,
+            MockScenario.HAPPY,
+            CaseStatus.RESUBMISSION_REQUIRED,
+            ErrorCode.LIVENESS_UNCERTAIN.value,
+            1,
+        ),
+    ],
+)
+async def test_liveness_threshold_boundaries(
+    api_client: TestClient,
+    bank_api_keys: dict[str, str],
+    seeded: dict[str, Any],
+    session_factory: async_sessionmaker[AsyncSession],
+    document_store: EncryptedFileStore,
+    monkeypatch: pytest.MonkeyPatch,
+    suspicious_max: float,
+    pass_min: float,
+    scenario: MockScenario,
+    expected_status: CaseStatus,
+    expected_code: str | None,
+    attempts: int,
+) -> None:
+    """score == suspicious_max, == pass_min, and strictly in between."""
+    _patch_task(monkeypatch, session_factory, document_store)
+    token, case_id, bank_id = await _setup_case(
+        api_client, bank_api_keys, seeded, session_factory, document_store
+    )
+    assert _upload(api_client, token, _png_bytes()).status_code == 200
+    await _set_biometric_thresholds(
+        session_factory, bank_id, liveness_suspicious_max=suspicious_max, liveness_pass_min=pass_min
+    )
+    if scenario is not MockScenario.HAPPY:
+        await _set_scenario(session_factory, bank_id, case_id, scenario, component="liveness")
+
+    assert await _run(bank_id, case_id) == expected_status.value
+    snapshot = await _snapshot(session_factory, bank_id, case_id)
+    assert snapshot["status"] is expected_status
+    if expected_code is not None:
+        assert snapshot["codes"] == [expected_code]
+    assert (await _attempts(session_factory, bank_id, case_id)).get("liveness_face_match", 0) == (
+        attempts
+    )
+
+
+@pytest.mark.parametrize(
+    ("ambiguous_min", "match_min", "scenario", "expected_status", "expected_code"),
+    [
+        (
+            0.68,
+            0.80,
+            MockScenario.FACE_AMBIGUOUS,
+            CaseStatus.PENDING_MANUAL_REVIEW,
+            ErrorCode.FACE_MATCH_AMBIGUOUS.value,
+        ),
+        (0.60, 0.94, MockScenario.HAPPY, CaseStatus.BIOMETRIC_VERIFICATION_PASSED, None),
+    ],
+)
+async def test_face_match_threshold_boundaries(
+    api_client: TestClient,
+    bank_api_keys: dict[str, str],
+    seeded: dict[str, Any],
+    session_factory: async_sessionmaker[AsyncSession],
+    document_store: EncryptedFileStore,
+    monkeypatch: pytest.MonkeyPatch,
+    ambiguous_min: float,
+    match_min: float,
+    scenario: MockScenario,
+    expected_status: CaseStatus,
+    expected_code: str | None,
+) -> None:
+    """similarity == ambiguous_min and == match_min are inclusive boundaries."""
+    _patch_task(monkeypatch, session_factory, document_store)
+    token, case_id, bank_id = await _setup_case(
+        api_client, bank_api_keys, seeded, session_factory, document_store
+    )
+    assert _upload(api_client, token, _png_bytes()).status_code == 200
+    await _set_biometric_thresholds(
+        session_factory,
+        bank_id,
+        face_match_ambiguous_min=ambiguous_min,
+        face_match_match_min=match_min,
+    )
+    if scenario is not MockScenario.HAPPY:
+        await _set_scenario(session_factory, bank_id, case_id, scenario, component="face_match")
+
+    assert await _run(bank_id, case_id) == expected_status.value
+    if expected_code is not None:
+        assert (await _snapshot(session_factory, bank_id, case_id))["codes"] == [expected_code]
+
+
+async def test_face_matcher_only_sees_liveness_checked_selfie(
+    api_client: TestClient,
+    bank_api_keys: dict[str, str],
+    seeded: dict[str, Any],
+    session_factory: async_sessionmaker[AsyncSession],
+    document_store: EncryptedFileStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every compare call is preceded by liveness on the exact same bytes."""
+    _patch_task(monkeypatch, session_factory, document_store)
+    token, case_id, bank_id = await _setup_case(
+        api_client, bank_api_keys, seeded, session_factory, document_store
+    )
+    calls: list[tuple[str, str, tuple[bytes, ...]]] = []
+    original = biometric_stages._call_provider
+
+    async def recording(
+        context: Any, *, component: Any, operation: str, images: tuple[bytes, ...]
+    ) -> Any:
+        calls.append((component.value, operation, images))
+        return await original(context, component=component, operation=operation, images=images)
+
+    monkeypatch.setattr(biometric_stages, "_call_provider", recording)
+    assert _upload(api_client, token, _png_bytes()).status_code == 200
+    await _set_scenario(
+        session_factory, bank_id, case_id, MockScenario.LIVENESS_BORDERLINE, component="liveness"
+    )
+    assert await _run(bank_id, case_id) == CaseStatus.RESUBMISSION_REQUIRED.value
+    assert not any(operation == "compare" for _, operation, _ in calls)
+
+    await _clear_scenario(session_factory, bank_id, case_id)
+    assert _upload(api_client, token, _png_bytes((500, 500))).status_code == 200
+    assert await _run(bank_id, case_id) == CaseStatus.BIOMETRIC_VERIFICATION_PASSED.value
+
+    compare_calls = [entry for entry in calls if entry[1] == "compare"]
+    assert len(compare_calls) == 1
+    compare_index = calls.index(compare_calls[0])
+    prior_liveness = [
+        entry for entry in calls[:compare_index] if entry[0] == "liveness" and entry[1] == "analyze"
+    ]
+    assert prior_liveness
+    assert prior_liveness[-1][2][0] == compare_calls[0][2][1]
+
+
+@pytest.mark.parametrize(
+    ("scenario", "component", "expected_status", "expected_code", "attempts"),
+    [
+        (
+            MockScenario.LIVENESS_SUSPICIOUS,
+            "liveness",
+            CaseStatus.PENDING_MANUAL_REVIEW,
+            ErrorCode.LIVENESS_SUSPECTED.value,
+            0,
+        ),
+        (
+            MockScenario.LIVENESS_BORDERLINE,
+            "liveness",
+            CaseStatus.RESUBMISSION_REQUIRED,
+            ErrorCode.LIVENESS_UNCERTAIN.value,
+            1,
+        ),
+        (
+            MockScenario.FACE_LOW,
+            "face_match",
+            CaseStatus.RESUBMISSION_REQUIRED,
+            ErrorCode.FACE_MISMATCH.value,
+            1,
+        ),
+        (
+            MockScenario.FACE_AMBIGUOUS,
+            "face_match",
+            CaseStatus.PENDING_MANUAL_REVIEW,
+            ErrorCode.FACE_MATCH_AMBIGUOUS.value,
+            0,
+        ),
+    ],
+)
+async def test_step8_1_outcome_mapping_regression(
+    api_client: TestClient,
+    bank_api_keys: dict[str, str],
+    seeded: dict[str, Any],
+    session_factory: async_sessionmaker[AsyncSession],
+    document_store: EncryptedFileStore,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: MockScenario,
+    component: str,
+    expected_status: CaseStatus,
+    expected_code: str,
+    attempts: int,
+) -> None:
+    """Step 8.1 mapping stays fixed: suspicious/ambiguous review, uncertain/low retry."""
+    _patch_task(monkeypatch, session_factory, document_store)
+    token, case_id, bank_id = await _setup_case(
+        api_client, bank_api_keys, seeded, session_factory, document_store
+    )
+    assert _upload(api_client, token, _png_bytes()).status_code == 200
+    await _set_scenario(session_factory, bank_id, case_id, scenario, component=component)
+
+    assert await _run(bank_id, case_id) == expected_status.value
+    assert (await _snapshot(session_factory, bank_id, case_id))["codes"] == [expected_code]
+    assert (await _attempts(session_factory, bank_id, case_id)).get("liveness_face_match", 0) == (
+        attempts
+    )
