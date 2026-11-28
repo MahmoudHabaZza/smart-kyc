@@ -51,9 +51,30 @@ class CaseStatus(StrEnum):
     BIOMETRIC_VERIFICATION_IN_PROGRESS = "biometric_verification_in_progress"
     BIOMETRIC_VERIFICATION_PASSED = "biometric_verification_passed"
     AUTOMATED_VERIFICATION_IN_PROGRESS = "automated_verification_in_progress"
+    AUTOMATED_CHECKS_PASSED = "automated_checks_passed"
     PENDING_MANUAL_REVIEW = "pending_manual_review"
     VERIFIED = "verified"
     REJECTED = "rejected"
+
+
+class BlacklistStatus(StrEnum):
+    """Small persisted screening outcome; never sent to the client."""
+
+    NOT_RUN = "not_run"
+    CLEAR = "clear"
+    MATCH = "match"
+    UNAVAILABLE = "unavailable"
+
+
+class GovernmentStatus(StrEnum):
+    """Small persisted registry outcome; never sent to the client."""
+
+    NOT_RUN = "not_run"
+    MATCH = "match"
+    MISMATCH = "mismatch"
+    NOT_FOUND = "not_found"
+    UNAVAILABLE = "unavailable"
+    FAILED = "failed"
 
 
 class ResubmissionGroup(StrEnum):
@@ -108,6 +129,18 @@ class VerificationCase(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
     biometric_current_stage: Mapped[str | None] = mapped_column(String(64))
     biometric_failure_codes: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     selfie_upload_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+    # Step 9 automated verification progress. Only stable stage names and
+    # reason codes are stored here. The two small screening statuses are for
+    # bank/reviewer/admin use only; the client never receives them.
+    automated_current_stage: Mapped[str | None] = mapped_column(String(64))
+    automated_failure_codes: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    blacklist_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default=BlacklistStatus.NOT_RUN.value
+    )
+    government_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default=GovernmentStatus.NOT_RUN.value
+    )
 
     # Abuse prevention: total attempts for this national ID across cases.
     national_id_attempt_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)

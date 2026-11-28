@@ -27,6 +27,8 @@ class ScoringConfig(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
     # Step 7 ID-stage gates. Only a platform admin API (later step) may edit
     # these; per-request pipelines read them but never write them.
     id_thresholds: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    # Step 9 external verification gates (validated on every pipeline load).
+    external_thresholds: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
 
 
 class BiometricThreshold(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):

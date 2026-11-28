@@ -63,6 +63,58 @@ DEFAULT_BIOMETRIC_THRESHOLDS: dict[str, float] = {
 }
 
 
+# Step 9 gates are per-bank and stored in ``scoring_configs.external_thresholds``.
+# The name minimum matches the Step 8 confident face-match minimum; the
+# blacklist default implements the team decision that a NAME_ONLY hit rejects.
+DEFAULT_EXTERNAL_THRESHOLDS: dict[str, object] = {
+    "gov_name_similarity_min": 0.80,
+    "blacklist_name_only_action": "reject",
+}
+_BLACKLIST_NAME_ONLY_ACTIONS = frozenset({"reject", "manual_review"})
+
+
+def validate_external_thresholds(values: Mapping[str, object]) -> dict[str, object]:
+    """Validate Step 9 gates; invalid configuration must fail loudly."""
+    invalid = "External threshold configuration is invalid."
+    details: dict[str, object] = {"keys": sorted(DEFAULT_EXTERNAL_THRESHOLDS)}
+    if set(values) != set(DEFAULT_EXTERNAL_THRESHOLDS):
+        raise AppError(
+            ErrorCode.EXTERNAL_THRESHOLDS_INVALID,
+            invalid,
+            status_code=500,
+            details={**details, "reason": "unexpected_keys"},
+        )
+
+    similarity = values["gov_name_similarity_min"]
+    if isinstance(similarity, bool) or not isinstance(similarity, (int, float)):
+        raise AppError(
+            ErrorCode.EXTERNAL_THRESHOLDS_INVALID,
+            invalid,
+            status_code=500,
+            details={**details, "reason": "non_numeric", "key": "gov_name_similarity_min"},
+        )
+    if not 0.0 <= float(similarity) <= 1.0:
+        raise AppError(
+            ErrorCode.EXTERNAL_THRESHOLDS_INVALID,
+            invalid,
+            status_code=500,
+            details={**details, "reason": "out_of_range", "key": "gov_name_similarity_min"},
+        )
+
+    action = values["blacklist_name_only_action"]
+    if action not in _BLACKLIST_NAME_ONLY_ACTIONS:
+        raise AppError(
+            ErrorCode.EXTERNAL_THRESHOLDS_INVALID,
+            invalid,
+            status_code=500,
+            details={**details, "reason": "invalid_action", "key": "blacklist_name_only_action"},
+        )
+    return {
+        "gov_name_similarity_min": float(similarity),
+        "blacklist_name_only_action": str(action),
+    }
+
+
 def validate_biometric_thresholds(values: Mapping[str, object]) -> dict[str, float]:
     """Return a validated copy of one bank's biometric thresholds.
 

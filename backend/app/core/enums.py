@@ -64,6 +64,13 @@ class StageType(StrEnum):
     BIOMETRIC_RESULT = "biometric_result"
     GOVERNMENT = "government"
     BLACKLIST = "blacklist"
+    # Step 9 uses explicit stage names so indicators and progress never need
+    # to expose a provider or a reason code. Older GOVERNMENT/BLACKLIST labels
+    # remain for historical rows and must not be renamed.
+    COMPLETENESS_CHECK = "completeness_check"
+    BLACKLIST_SCREENING = "blacklist_screening"
+    GOVERNMENT_CHECK = "government_check"
+    AUTOMATED_CHECKS_RESULT = "automated_checks_result"
 
 
 class AIStatus(StrEnum):
@@ -200,3 +207,21 @@ class AuditAction(StrEnum):
     BIOMETRIC_VERIFICATION_RESUBMISSION_REQUIRED = "biometric_verification_resubmission_required"
     BIOMETRIC_AUTOMATED_HANDOFF = "biometric_automated_handoff"
     REVIEWER_RESUBMISSION_NO_RETRY = "reviewer_resubmission_no_retry"
+
+    # Step 9: automated verification. Metadata holds only stage names, stable
+    # codes, list/match types and field names — never personal data.
+    AUTOMATED_VERIFICATION_STARTED = "automated_verification_started"
+    COMPLETENESS_PASSED = "completeness_passed"
+    COMPLETENESS_INCOMPLETE = "completeness_incomplete"
+    BLACKLIST_SCREENED_CLEAR = "blacklist_screened_clear"
+    BLACKLIST_MATCH = "blacklist_match"
+    BLACKLIST_UNAVAILABLE = "blacklist_unavailable"
+    GOVERNMENT_CHECK_PASSED = "government_check_passed"
+    GOVERNMENT_IDENTITY_MISMATCH = "government_identity_mismatch"
+    GOVERNMENT_RECORD_NOT_FOUND = "government_record_not_found"
+    GOVERNMENT_UNAVAILABLE = "government_unavailable"
+    GOVERNMENT_VERIFICATION_FAILED = "government_verification_failed"
+    EXTERNAL_CALL_RETRIED = "external_call_retried"
+    AUTOMATED_CHECKS_PASSED = "automated_checks_passed"
+    AUTOMATED_VERIFICATION_MANUAL_REVIEW = "automated_verification_manual_review"
+    AUTOMATED_VERIFICATION_REJECTED = "automated_verification_rejected"

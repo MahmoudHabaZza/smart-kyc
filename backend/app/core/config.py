@@ -25,6 +25,9 @@ _PLACEHOLDER_PREFIXES = (
 # Only the deterministic mock provider exists until Steps 7-8. Unknown names
 # fail Settings validation, which is the first startup gate for every process.
 _SUPPORTED_AI_PROVIDERS = frozenset({"mock"})
+# Step 9: only deterministic mock external services are implemented. Unknown
+# names fail startup exactly like unknown AI providers.
+_SUPPORTED_EXTERNAL_PROVIDERS = frozenset({"mock"})
 
 
 class Settings(BaseSettings):
@@ -138,6 +141,15 @@ class Settings(BaseSettings):
     ai_default_mock_scenario: str = Field(default="happy", min_length=1)
     allow_mock_ai_in_prod: bool = False
 
+    # Step 9: external verification providers. These are I/O-bound lookups, so
+    # their Celery task is routed to ``default`` rather than the AI queue.
+    gov_provider: str = Field(default="mock", min_length=1)
+    blacklist_provider: str = Field(default="mock", min_length=1)
+    external_call_timeout_seconds: float = Field(default=5.0, gt=0)
+    external_service_max_retries: int = Field(default=2, ge=0)
+    # Base for in-task exponential backoff: base * 2**(retry_index - 1).
+    external_retry_backoff_seconds: float = Field(default=1.0, gt=0)
+
     # Retry policy (Decision 3: max 3 attempts per stage).
     max_stage_attempts: int = Field(default=3, gt=0)
 
@@ -192,6 +204,16 @@ class Settings(BaseSettings):
         if value not in _SUPPORTED_AI_PROVIDERS:
             supported = ", ".join(sorted(_SUPPORTED_AI_PROVIDERS))
             msg = f"Unknown AI provider {value!r}; supported providers: {supported}."
+            raise ValueError(msg)
+        return value
+
+    @field_validator("gov_provider", "blacklist_provider")
+    @classmethod
+    def validate_external_provider_name(cls, value: str) -> str:
+        """Fail startup on an unregistered external provider."""
+        if value not in _SUPPORTED_EXTERNAL_PROVIDERS:
+            supported = ", ".join(sorted(_SUPPORTED_EXTERNAL_PROVIDERS))
+            msg = f"Unknown external provider {value!r}; supported providers: {supported}."
             raise ValueError(msg)
         return value
 

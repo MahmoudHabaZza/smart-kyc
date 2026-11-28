@@ -76,7 +76,15 @@ ALLOWED_CASE_TRANSITIONS: dict[CaseStatus, frozenset[CaseStatus]] = {
     ),
     CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS: frozenset(
         {
-            CaseStatus.VERIFIED,
+            # The automated stage stops here; Step 10 signs and finalises.
+            CaseStatus.AUTOMATED_CHECKS_PASSED,
+            CaseStatus.PENDING_MANUAL_REVIEW,
+            CaseStatus.REJECTED,
+        }
+    ),
+    CaseStatus.AUTOMATED_CHECKS_PASSED: frozenset(
+        {
+            CaseStatus.VERIFIED,  # reserved for the Step 10 decision engine
             CaseStatus.PENDING_MANUAL_REVIEW,
             CaseStatus.REJECTED,
         }
