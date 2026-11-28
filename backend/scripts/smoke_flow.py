@@ -638,7 +638,10 @@ async def _run(
         raise RuntimeError("Client response has no untrusted redirect hint.")
     redirect_url = str(redirect_info["redirect_url"])
     query = parse_qs(urlsplit(redirect_url).query)
-    if query != {"session_id": [str(session_id)], "outcome": [outcome]}:
+    # The redirect uses the short untrusted outcome vocabulary; manual review
+    # is not a decision outcome exposed to the applicant's browser.
+    expected_redirect_outcome = "pending_review" if outcome == "pending_manual_review" else outcome
+    if query != {"session_id": [str(session_id)], "outcome": [expected_redirect_outcome]}:
         raise RuntimeError(f"Unexpected client redirect query: {query}")
 
     evidence = await _evidence(bank_id, session_id, case_id)
