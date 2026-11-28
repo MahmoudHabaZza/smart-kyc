@@ -23,5 +23,9 @@ from app.modules.cases.models import (  # noqa: F401
 from app.modules.client.correction import PersonalInfoCorrection  # noqa: F401
 from app.modules.consent.models import Consent  # noqa: F401
 from app.modules.decisions.models import Decision  # noqa: F401
-from app.modules.scoring.models import BiometricThreshold, ScoringConfig  # noqa: F401
+from app.modules.scoring.models import (  # noqa: F401
+    BiometricThreshold,
+    ScoreEvaluation,
+    ScoringConfig,
+)
 from app.modules.sessions.models import VerificationSession  # noqa: F401

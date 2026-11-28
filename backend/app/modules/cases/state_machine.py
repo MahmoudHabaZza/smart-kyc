@@ -84,9 +84,20 @@ ALLOWED_CASE_TRANSITIONS: dict[CaseStatus, frozenset[CaseStatus]] = {
     ),
     CaseStatus.AUTOMATED_CHECKS_PASSED: frozenset(
         {
-            CaseStatus.VERIFIED,  # reserved for the Step 10 decision engine
+            # Step 10 locks the case here before evaluating; VERIFIED/PENDING
+            # remain legal for a reviewer-driven finalisation.
+            CaseStatus.DECISION_IN_PROGRESS,
+            CaseStatus.VERIFIED,
             CaseStatus.PENDING_MANUAL_REVIEW,
             CaseStatus.REJECTED,
+        }
+    ),
+    # The decision engine only produces VERIFIED or PENDING_MANUAL_REVIEW. A
+    # score never rejects an applicant; a redelivery is a no-op in the task.
+    CaseStatus.DECISION_IN_PROGRESS: frozenset(
+        {
+            CaseStatus.VERIFIED,
+            CaseStatus.PENDING_MANUAL_REVIEW,
         }
     ),
     CaseStatus.PENDING_MANUAL_REVIEW: frozenset(

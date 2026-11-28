@@ -125,6 +125,16 @@ class ErrorCode(StrEnum):
     EXTERNAL_INVALID_RESPONSE = "EXTERNAL_INVALID_RESPONSE"
     EXTERNAL_SCENARIO_INVALID = "EXTERNAL_SCENARIO_INVALID"
 
+    # Step 10: stable decision-engine reason codes. These stay in internal
+    # evaluations, Decisions and audit logs; the client sees only the generic
+    # VERIFIED / PENDING_REVIEW / VERIFICATION_REJECTED outcome.
+    GATE_NOT_CLEAR = "GATE_NOT_CLEAR"
+    SCORING_CONFIG_INVALID = "SCORING_CONFIG_INVALID"
+    SCORING_EVIDENCE_INCOMPLETE = "SCORING_EVIDENCE_INCOMPLETE"
+    SCORING_COMPONENT_FLOOR_FAILED = "SCORING_COMPONENT_FLOOR_FAILED"
+    SCORING_RISK_INDICATOR_DETECTED = "SCORING_RISK_INDICATOR_DETECTED"
+    LOW_OVERALL_SCORE = "LOW_OVERALL_SCORE"
+
 
 class FieldErrorCode(StrEnum):
     """Stable per-field validation codes localised by the client app."""

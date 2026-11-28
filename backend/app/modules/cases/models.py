@@ -52,6 +52,7 @@ class CaseStatus(StrEnum):
     BIOMETRIC_VERIFICATION_PASSED = "biometric_verification_passed"
     AUTOMATED_VERIFICATION_IN_PROGRESS = "automated_verification_in_progress"
     AUTOMATED_CHECKS_PASSED = "automated_checks_passed"
+    DECISION_IN_PROGRESS = "decision_in_progress"
     PENDING_MANUAL_REVIEW = "pending_manual_review"
     VERIFIED = "verified"
     REJECTED = "rejected"

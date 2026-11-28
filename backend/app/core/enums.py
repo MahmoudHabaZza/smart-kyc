@@ -225,3 +225,13 @@ class AuditAction(StrEnum):
     AUTOMATED_CHECKS_PASSED = "automated_checks_passed"
     AUTOMATED_VERIFICATION_MANUAL_REVIEW = "automated_verification_manual_review"
     AUTOMATED_VERIFICATION_REJECTED = "automated_verification_rejected"
+
+    # Step 10: the deterministic scoring/decision engine. Audit metadata holds
+    # only stable codes, outcomes and numeric scores — never PII or indicators
+    # that could reveal a provider to the client.
+    DECISION_STARTED = "decision_started"
+    DECISION_SCORED = "decision_scored"
+    DECISION_VERIFIED = "decision_verified"
+    DECISION_MANUAL_REVIEW = "decision_manual_review"
+    DECISION_DELIVERY_QUEUED = "decision_delivery_queued"
+

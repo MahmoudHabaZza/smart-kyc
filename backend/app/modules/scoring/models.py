@@ -5,9 +5,11 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import JSON, Float, ForeignKey
+from sqlalchemy import JSON, CheckConstraint, Float, ForeignKey, String, UniqueConstraint
+from sqlalchemy import Enum as SAEnum
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.enums import DecisionOutcome, enum_db_values
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 from app.db.tenancy import TenantScoped
 
@@ -29,6 +31,33 @@ class ScoringConfig(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
     id_thresholds: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     # Step 9 external verification gates (validated on every pipeline load).
     external_thresholds: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    # Step 10 unattended-decision floors (validated by the pure scoring engine).
+    decision_thresholds: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class ScoreEvaluation(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
+    """One immutable, PII-free breakdown produced by the Step 10 engine."""
+
+    __tablename__ = "score_evaluations"
+    __table_args__ = (
+        UniqueConstraint("case_id", name="uq_score_evaluations_case_id"),
+        CheckConstraint("overall_score >= 0 AND overall_score <= 1", name="ck_score_evaluation_range"),
+    )
+
+    case_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("verification_cases.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    outcome: Mapped[DecisionOutcome] = mapped_column(
+        SAEnum(DecisionOutcome, values_callable=enum_db_values, name="decision_outcome"),
+        nullable=False,
+    )
+    overall_score: Mapped[float] = mapped_column(Float, nullable=False)
+    component_scores: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    normalized_weights: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    thresholds: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    reason_codes: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    risk_indicators: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    engine_version: Mapped[str] = mapped_column(String(32), nullable=False, default="1.0")
 
 
 class BiometricThreshold(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):

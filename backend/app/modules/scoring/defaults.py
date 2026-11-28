@@ -6,18 +6,34 @@ from collections.abc import Mapping
 
 from app.core.errors import AppError, ErrorCode
 
-# Weights are normalised in the scoring engine (Step 10); these sum to 1.0.
+# Step 10 components. Weights are normalised (not required to sum to exactly
+# 1.0) by the pure engine, so a bank may edit relative weights safely; these
+# defaults already sum to 1.0. The two Step 9 gates are hard gates, not score
+# components, and are deliberately absent here.
 DEFAULT_SCORING_WEIGHTS: dict[str, float] = {
-    "image_quality": 0.10,
-    "ocr": 0.15,
-    "forgery": 0.15,
+    "image_quality": 0.15,
+    "ocr_confidence": 0.15,
+    "data_consistency": 0.15,
+    "forgery_authenticity": 0.15,
     "liveness": 0.20,
-    "face_match": 0.25,
-    "government": 0.10,
-    "blacklist": 0.05,
+    "face_match": 0.20,
 }
 
 DEFAULT_APPROVAL_THRESHOLD: float = 0.80
+
+# Minimum component score for an automated verification. These are independent
+# of the stage gates in ``id_thresholds``/``biometric_thresholds``: a stage may
+# pass its gate yet still be too weak for an unattended decision.
+DEFAULT_DECISION_THRESHOLDS: dict[str, object] = {
+    "component_floors": {
+        "image_quality": 0.70,
+        "ocr_confidence": 0.70,
+        "data_consistency": 0.70,
+        "forgery_authenticity": 0.70,
+        "liveness": 0.80,
+        "face_match": 0.80,
+    }
+}
 
 # Step 7 ID-stage gates are per-bank and stored in ``scoring_configs``. They
 # are thresholds only, not a scoring model; Step 10 owns the weighted engine.
