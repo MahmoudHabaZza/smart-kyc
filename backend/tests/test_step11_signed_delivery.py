@@ -489,6 +489,63 @@ def test_callback_urls_are_validated_at_storage_and_send(
     assert target.scheme == "https"
 
 
+def test_dns_rebinding_is_rejected_on_the_pre_send_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hostname that flips to a private IP between checks is never sent to."""
+    answers = iter(["93.184.216.34", "10.0.0.7"])
+
+    def rotating_dns(*_args: object, **_kwargs: object) -> list[tuple[Any, ...]]:
+        answer = next(answers)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (answer, 443))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", rotating_dns)
+    target = resolve_callback_target("https://bank.example/callback")
+    assert target.pinned_ip == "93.184.216.34"
+    assert target.send_url == "https://93.184.216.34:443/callback"
+    with pytest.raises(UnsafeCallbackError):
+        resolve_callback_target("https://bank.example/callback")
+    # The already-pinned target remains immutable even after DNS rebinding.
+    assert target.pinned_ip == "93.184.216.34"
+
+
+async def test_dns_rebinding_after_validation_still_sends_to_the_pinned_ip(
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+    seeded: dict[str, Any],
+) -> None:
+    """The request uses the validated IP and Host/SNI, never a rebound name."""
+    _case_id, _session_id, decision_id = await _signed_case(session_factory, seeded["bank_a"])
+    delivery = await _delivery(session_factory, decision_id)
+    answers = iter(["93.184.216.34", "10.0.0.7"])
+
+    def rotating_dns(*_args: object, **_kwargs: object) -> list[tuple[Any, ...]]:
+        answer = next(answers)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (answer, 443))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", rotating_dns)
+    captured: dict[str, Any] = {}
+
+    async def fake_post(self: Any, url: str, **kwargs: Any) -> httpx.Response:
+        captured["url"] = url
+        captured["headers"] = kwargs["headers"]
+        captured["extensions"] = kwargs["extensions"]
+        # A naive client would resolve the hostname again here and be rebound.
+        rebound = socket.getaddrinfo("bank-a.example", 443)
+        captured["rebound_ip"] = rebound[0][4][0]
+        return httpx.Response(200, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    async with session_factory() as session:
+        assert await delivery_service.send_one_delivery(session, delivery.id)
+        await session.commit()
+
+    assert captured["url"] == "https://93.184.216.34:443/callback"
+    assert captured["rebound_ip"] == "10.0.0.7"
+    assert captured["headers"]["Host"] == "bank-a.example"
+    assert captured["extensions"] == {"sni_hostname": "bank-a.example"}
+
+
 def test_plain_http_callbacks_are_development_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -796,6 +853,40 @@ async def test_claim_and_deliver_due_recovers_stale_processing_rows(
                 .all()
             )
     assert AuditAction.DECISION_DELIVERY_FAILED.value in actions
+
+
+async def test_two_workers_claim_and_deliver_one_decision_once(
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+    seeded: dict[str, Any],
+) -> None:
+    """A second beat worker cannot re-claim a row that was already delivered."""
+    _case_id, _session_id, decision_id = await _signed_case(session_factory, seeded["bank_a"])
+    delivery = await _delivery(session_factory, decision_id)
+    target = CallbackTarget(
+        host="bank-a.example",
+        port=443,
+        pinned_ip="93.184.216.34",
+        scheme="https",
+        send_url="https://bank-a.example/callback",
+        host_header="bank-a.example",
+    )
+    monkeypatch.setattr(delivery_service, "SessionFactory", session_factory)
+    monkeypatch.setattr(delivery_service, "resolve_callback_target", lambda _value: target)
+    sends: list[str] = []
+
+    async def fake_post(self: Any, url: str, **kwargs: Any) -> httpx.Response:
+        sends.append(kwargs["headers"]["X-EKYC-Delivery-Id"])
+        return httpx.Response(200, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+
+    assert await delivery_service.claim_and_deliver_due() == 1
+    assert await delivery_service.claim_and_deliver_due() == 0
+    assert sends == [str(delivery.id)]
+    stored = await _delivery(session_factory, decision_id)
+    assert stored.status is DeliveryStatus.SENT
+    assert stored.attempts == 1
 
 
 async def test_bank_pull_returns_a_verifiable_signed_decision(

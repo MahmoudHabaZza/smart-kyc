@@ -1245,11 +1245,13 @@ virtual environment.
   `GET /bank/sessions/{session_id}/decision`, `GET /client/session/redirect`,
   `python -m app.modules.signing.cli generate --kid <kid>` and
   `python -m app.modules.signing.cli show`. The bank pull requires an API key
-  and returns `decision_id`, `session_id`, `status`, `kid`, `algorithm`,
-  `signature` and the parsed `payload`. The client redirect is a `303` to the
-  exact registered `return_url` with only `decision_id`, `status`, `signature`
-  and `kid`; no blacklist, government, scoring or reason-code detail is
-  disclosed.
+  and returns `state` (`PENDING`, `PENDING_REVIEW` or `FINAL`), `session_id`,
+  and — only for `FINAL` — `decision_id`, `status`, `kid`, `algorithm`,
+  `signature` and the parsed `payload`. The client receives an untrusted
+  `redirect.redirect_url` from `GET /client/session` and a `303` from
+  `GET /client/session/redirect`, both to the exact registered `return_url`
+  with only `session_id` and lowercase `outcome`; no signature, decision id,
+  blacklist, government, scoring or reason-code detail is disclosed.
 - Configuration: `SIGNING_KEYS`, `SIGNING_ACTIVE_KID`, `DECISION_TTL_SECONDS`,
   `DELIVERY_TIMEOUT_SECONDS`, `DELIVERY_MAX_ATTEMPTS`,
   `DELIVERY_BACKOFF_BASE_SECONDS`, `DELIVERY_BACKOFF_MAX_SECONDS`,
@@ -1288,4 +1290,36 @@ virtual environment.
     be deep-merged into a deployment's active ring.
 - Open TODOs: Step 11B reviewer/manual-decision APIs, mock bank service/docs,
   final tag and real AI/external providers.
+
+### Step 11.1 evidence tests (quoted verbatim)
+
+Housekeeping `11.1a`–`11.1e` was committed separately with `(step-11.1)` in
+each subject. The concrete evidence is these test names:
+
+- Signing-failure routing (from `tests/test_step11_signed_delivery.py`):
+  `"test_verified_signature_failure_routes_to_manual_review"`,
+  `"test_rejected_signature_retries_and_then_signs"`,
+  `"test_persistent_signature_failure_stops_retrying"`,
+  `"test_create_decision_does_not_bypass_signature_backoff"` and
+  `"test_expired_and_unsafe_deliveries_never_send"`.
+- SSRF, DNS rebinding and redirects (same file):
+  `"test_callback_urls_are_validated_at_storage_and_send"`,
+  `"test_dns_rebinding_is_rejected_on_the_pre_send_check"`,
+  `"test_dns_rebinding_after_validation_still_sends_to_the_pinned_ip"`,
+  `"test_delivery_classification_and_http_contract"` (the `302` case proves
+  redirects are never followed),
+  `"test_plain_http_callbacks_are_development_only"` and
+  `"test_create_bank_rejects_unsafe_callback_urls"`.
+- Two-worker dedupe and lease recovery (same file):
+  `"test_two_workers_claim_and_deliver_one_decision_once"` and
+  `"test_claim_and_deliver_due_recovers_stale_processing_rows"`.
+- Immutability (same file): `"test_signed_decision_rows_are_immutable"`.
+- Tipping-off checks for the new client fields (same file, plus
+  `tests/test_step9_pipeline.py`):
+  `"test_client_redirect_object_is_minimal_for_every_outcome"`,
+  `"test_client_redirect_never_trusts_an_unregistered_url"`,
+  `"test_client_never_receives_internal_reason_codes"`,
+  `"test_consent_decline_signs_cancellation_and_redirects_safely"`,
+  `"test_bank_pull_states_have_no_payload_or_signature"` and
+  `"test_client_responses_hide_internal_automated_terms_for_every_outcome"`.
 
