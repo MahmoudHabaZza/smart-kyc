@@ -1404,3 +1404,35 @@ each subject. The concrete evidence is these test names:
 - Open TODOs: reviewer/manual-decision APIs, admin/auditor APIs, real AI and
   external providers.
 
+
+
+## Step 12 ? Manual review (12A and 12B)
+
+- Central review-origin derivation and ordered reason-code capture run in the
+  case transition helper. Existing pending cases can be repaired with the
+  idempotent reviewer-task backfill CLI.
+- Added tenant-scoped tasks (one open task per case), reviewer account creation,
+  queue/detail/document endpoints, encrypted reviewer justifications, locked
+  approve/reject/resubmission actions, signed manual decisions, polling
+  notifications with per-reviewer read receipts, and reviewer-only history.
+- Approval always re-screens the submitted identity. Exact ID matches and
+  name-only matches under reject policy block approval; errors fail closed.
+- Added `decision_source` as an optional field in canonical payload v1, keeping
+  old v1 signatures backward compatible. Reviewer identity and justification
+  are never part of the signed payload.
+- Added `docs/review.md`, updated status/flow/bank integration docs and README,
+  regenerated `docs/openapi.json`, and extended `scripts/smoke_flow.py` with
+  review and delivery-requeue modes.
+- New migration head: `d3b8a19f5c42` (`e2b8c4f6a1d9` ->
+  `d3b8a19f5c42`). The required fresh-database upgrade/check/downgrade/upgrade
+  cycle could not run because Docker Desktop's Linux engine is unavailable.
+  Offline SQL rendering is also blocked by an earlier migration that queries
+  live bank rows. The migration head resolves and `alembic heads` succeeds.
+- Local checks: Ruff and mypy pass; focused review, signing and mock-bank
+  suites pass (73 passed). Full-suite execution was attempted but did not
+  complete cleanly in this environment; Docker-based end-to-end review/outage
+  smoke scenarios therefore remain unexecuted.
+- Step 11.2 bundle backup verified at `../ekyc-backup-step11.bundle` (684,420
+  bytes). The CLI, signed FINAL pull assertion and short-backoff outage/requeue
+  smoke mode are implemented; live outage/pull/requeue evidence could not be
+  captured while the Docker engine is unavailable.
