@@ -133,9 +133,16 @@ def fake_redis() -> FakeRedis:
 
 @pytest.fixture(autouse=True)
 def _no_real_delivery_broker(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep after-commit delivery hooks off the real Celery broker in tests."""
-    from app.workers import hooks
+    """Keep pipeline after-commit dispatch out of hermetic SQLite tests.
 
+    These tests run worker stages directly, so they must not publish the
+    resulting after-commit handoffs to the deployment Redis URL. Hook contract
+    tests call ``app.workers.hooks`` directly and remain unaffected.
+    """
+    from app.workers import automated_stages, hooks, pipeline
+
+    monkeypatch.setattr(pipeline, "enqueue_automated_verification", lambda *_args: None)
+    monkeypatch.setattr(automated_stages, "enqueue_decision", lambda *_args: None)
     monkeypatch.setattr(hooks, "enqueue_decision_delivery", lambda _delivery_id: None)
 
 
