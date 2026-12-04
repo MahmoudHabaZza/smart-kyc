@@ -611,6 +611,9 @@ async def test_new_selfie_restarts_entire_pipeline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _patch_task(monkeypatch, session_factory, document_store)
+    # This test runs the pipeline directly against in-memory SQLite; do not
+    # let its after-commit automated-check handoff contact the real Redis URL.
+    monkeypatch.setattr(pipeline, "enqueue_automated_verification", lambda *_args: None)
     token, case_id, bank_id = await _setup_case(
         api_client, bank_api_keys, seeded, session_factory, document_store
     )
