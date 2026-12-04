@@ -132,11 +132,24 @@ def fake_redis() -> FakeRedis:
 
 
 @pytest.fixture(autouse=True)
-def _no_real_delivery_broker(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep after-commit delivery hooks off the real Celery broker in tests."""
-    from app.workers import hooks
+def _no_real_celery_broker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep test after-commit dispatches off the real Celery broker.
 
-    monkeypatch.setattr(hooks, "enqueue_decision_delivery", lambda _delivery_id: None)
+    End-to-end worker tests invoke pipelines directly against in-memory SQLite.
+    Their after-commit hand-offs must not connect to the deployment Redis URL.
+    Contract tests exercise the hook functions directly and replace each Celery
+    task's ``apply_async`` method, so explicit dispatch assertions still work.
+    """
+    from app.workers import tasks
+
+    for task in (
+        tasks.run_id_verification,
+        tasks.run_biometric_verification,
+        tasks.run_automated_verification,
+        tasks.run_decision,
+        tasks.deliver_signed_decision,
+    ):
+        monkeypatch.setattr(task, "apply_async", lambda *_args, **_kwargs: None)
 
 
 @pytest.fixture
