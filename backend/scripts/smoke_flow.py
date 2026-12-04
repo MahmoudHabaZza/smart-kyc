@@ -428,6 +428,20 @@ async def _pull_non_final_state(
     return body
 
 
+async def _pull_final_state(session_id: uuid.UUID, raw_key: str) -> dict[str, Any]:
+    """Prove the bank pull endpoint returns the signed terminal decision."""
+    async with httpx.AsyncClient(base_url=API_BASE_URL, timeout=30.0) as client:
+        body = await _request_json(
+            client,
+            "GET",
+            f"/bank/sessions/{session_id}/decision",
+            headers={"X-API-Key": raw_key},
+        )
+    if body.get("state") != "FINAL" or not body.get("payload") or not body.get("signature"):
+        raise RuntimeError("FINAL pull did not include the signed decision payload and signature.")
+    return body
+
+
 async def _tamper_check(decision: dict[str, Any]) -> dict[str, Any]:
     """Send a modified body with the original signature and prove rejection."""
     payload = dict(decision["payload"])
@@ -674,6 +688,7 @@ async def _run(
         raise RuntimeError(f"Unexpected decision reasons on happy path: {reasons}")
 
     mock_decision: dict[str, Any] | None = None
+    pull_final: dict[str, Any] | None = None
     tamper_result: dict[str, Any] | None = None
     if via_mock_bank and outcome != "pending_manual_review":
         mock_decision = await _wait_for_mock_decision(str(session_id))
@@ -685,6 +700,7 @@ async def _run(
             )
         if mock_decision.get("kid") not in evidence["decision_kids"]:
             raise RuntimeError("Mock bank kid does not match the platform decision.")
+        pull_final = await _pull_final_state(session_id, raw_key)
         delivery_ids = {row["delivery_id"] for row in evidence["deliveries"]}
         if mock_decision.get("delivery_id") not in delivery_ids:
             raise RuntimeError("Mock bank delivery id does not match the platform outbox.")
@@ -714,6 +730,7 @@ async def _run(
         "internal_evidence": evidence,
         "mock_bank_decision": mock_decision,
         "pull_state": pull_state,
+        "pull_final": pull_final,
         "tamper_check": tamper_result,
         "tipping_off_check": "pass",
     }

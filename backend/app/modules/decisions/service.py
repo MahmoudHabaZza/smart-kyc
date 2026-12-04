@@ -12,7 +12,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -93,20 +93,21 @@ async def _summary(session: AsyncSession, case_id: uuid.UUID | None) -> dict[str
     rows = (
         (
             await session.execute(
-                select(StageResult.stage).where(
-                    StageResult.case_id == case_id,
-                    StageResult.status == AIStatus.PASS,
-                )
+                select(StageResult.stage, StageResult.status)
+                .where(StageResult.case_id == case_id)
+                .order_by(desc(StageResult.created_at))
             )
-        )
-        .scalars()
-        .all()
+        ).all()
     )
-    stages = set(rows)
+    results: dict[StageType, AIStatus] = {}
+    for stage, status in rows:
+        results.setdefault(stage, status)
+    # A flag is true only when the group's terminal result stage completed and
+    # passed. Earlier passing sub-stages cannot hide a later failure.
     return {
-        "id_document": bool(stages & _ID_STAGES),
-        "biometric": bool(stages & _BIOMETRIC_STAGES),
-        "automated_checks": bool(stages & _AUTOMATED_STAGES),
+        "id_document": results.get(StageType.ID_RESULT) is AIStatus.PASS,
+        "biometric": results.get(StageType.BIOMETRIC_RESULT) is AIStatus.PASS,
+        "automated_checks": results.get(StageType.AUTOMATED_CHECKS_RESULT) is AIStatus.PASS,
     }
 
 

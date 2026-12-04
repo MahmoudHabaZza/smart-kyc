@@ -249,6 +249,7 @@ class AuditAction(StrEnum):
     DECISION_DELIVERY_FAILED = "decision_delivery_failed"
     DECISION_DELIVERY_PERMANENT_FAILURE = "decision_delivery_permanent_failure"
     DECISION_DELIVERY_EXPIRED = "decision_delivery_expired"
+    DECISION_DELIVERY_REQUEUED = "decision_delivery_requeued"
     CALLBACK_URL_REJECTED = "callback_url_rejected"
     DECISION_PULLED_BY_BANK = "decision_pulled_by_bank"
     CLIENT_REDIRECT_ISSUED = "client_redirect_issued"

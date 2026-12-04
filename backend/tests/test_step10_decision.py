@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -19,6 +20,7 @@ from app.modules.audit.models import AuditLog
 from app.modules.cases.models import CaseStatus, StageResult, VerificationCase
 from app.modules.client.service import current_step
 from app.modules.decisions.models import Decision
+from app.modules.decisions.service import _summary
 from app.modules.delivery.models import stable_delivery_id
 from app.modules.scoring.defaults import (
     DEFAULT_APPROVAL_THRESHOLD,
@@ -41,6 +43,66 @@ from tests.test_step8_client import _case_via_api
 _FULL_NAME = "Decision Test"
 _NATIONAL_ID = "12345678901234"
 _ADDRESS = "Secret Nile Address"
+
+
+@pytest.mark.parametrize(
+    ("stage", "expected"),
+    [
+        (StageType.ID_RESULT, "id_document"),
+        (StageType.BIOMETRIC_RESULT, "biometric"),
+        (StageType.AUTOMATED_CHECKS_RESULT, "automated_checks"),
+    ],
+)
+async def test_signed_summary_requires_area_terminal_stage_to_pass(
+    session_factory: async_sessionmaker[AsyncSession],
+    seeded: dict[str, Any],
+    stage: StageType,
+    expected: str,
+) -> None:
+    """A failed terminal gate overrides any earlier passing stage evidence."""
+    from app.core.enums import Gender
+
+    async with session_factory() as session:
+        with tenant_scope(seeded["bank_a"]):
+            verification_session = VerificationSession(
+                bank_id=seeded["bank_a"],
+                token_hash=uuid.uuid4().hex,
+                status=SessionStatus.LINKED_TO_CASE,
+                expires_at=datetime.now(UTC) + timedelta(minutes=5),
+            )
+            session.add(verification_session)
+            await session.flush()
+            case = VerificationCase(
+                bank_id=seeded["bank_a"],
+                session_id=verification_session.id,
+                status=CaseStatus.REJECTED,
+                full_name="Summary Test",
+                date_of_birth="1990-01-01",
+                address="Cairo",
+                national_id="12345678901234",
+                national_id_blind_index=uuid.uuid4().hex,
+                gender=Gender.MALE,
+            )
+            session.add(case)
+            await session.flush()
+            session.add(
+                StageResult(
+                    bank_id=seeded["bank_a"],
+                    case_id=case.id,
+                    stage=stage,
+                    score=0.0,
+                    status=AIStatus.FAIL,
+                    indicators={},
+                    attempt_number=1,
+                    provider_name="test",
+                    provider_version="1",
+                    duration_ms=0,
+                )
+            )
+            await session.flush()
+            summary = await _summary(session, case.id)
+            assert summary[expected] is False
+            assert sum(summary.values()) == 0
 
 
 def _config(

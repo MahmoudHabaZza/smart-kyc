@@ -39,14 +39,14 @@
       "summary": {
         "id_document": true,
         "biometric": true,
-        "automated_checks": true
+        "automated_checks": false
       },
       "reason_codes": [
         "BLACKLIST_MATCH"
       ]
     },
-    "canonical_json": "{\"bank_id\":\"33333333-3333-4333-8333-333333333333\",\"client_reference\":\"client-123\",\"decided_at\":\"2026-11-28T10:00:00.000000Z\",\"decision_id\":\"11111111-1111-4111-8111-111111111111\",\"expires_at\":\"2026-11-28T10:05:05.000000Z\",\"issued_at\":\"2026-11-28T10:00:05.000000Z\",\"kid\":\"sk-6e12d8d8db07b7e5\",\"nonce\":\"44444444-4444-4444-8444-444444444444\",\"outcome\":\"rejected\",\"reason_codes\":[\"BLACKLIST_MATCH\"],\"session_id\":\"22222222-2222-4222-8222-222222222222\",\"summary\":{\"automated_checks\":true,\"biometric\":true,\"id_document\":true},\"version\":1}",
-    "signature_b64url": "xkorQl3qHSkYO-qstTAxKwt5Y3Qt3uJ__Rl_x8WcifEaO6Et-qVj6sEfe4ZNDQ5sDM_ClDeflVhFKu5l8mIJBg"
+    "canonical_json": "{\"bank_id\":\"33333333-3333-4333-8333-333333333333\",\"client_reference\":\"client-123\",\"decided_at\":\"2026-11-28T10:00:00.000000Z\",\"decision_id\":\"11111111-1111-4111-8111-111111111111\",\"expires_at\":\"2026-11-28T10:05:05.000000Z\",\"issued_at\":\"2026-11-28T10:00:05.000000Z\",\"kid\":\"sk-6e12d8d8db07b7e5\",\"nonce\":\"44444444-4444-4444-8444-444444444444\",\"outcome\":\"rejected\",\"reason_codes\":[\"BLACKLIST_MATCH\"],\"session_id\":\"22222222-2222-4222-8222-222222222222\",\"summary\":{\"automated_checks\":false,\"biometric\":true,\"id_document\":true},\"version\":1}",
+    "signature_b64url": "qi69olxMv1X-n2ABJ32ZfB4li0FpUG-8zsR6D9Oh6reUSvo-HXgA9mNCFS_f-H7nBYvkzcHGpx3EdG1Jmfl0AA"
   },
   {
     "name": "cancelled",

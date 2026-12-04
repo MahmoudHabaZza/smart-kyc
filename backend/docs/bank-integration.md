@@ -166,6 +166,10 @@ Allowed top-level fields are exactly `version`, `decision_id`, `session_id`,
 `expires_at`, `nonce`, `kid`, `summary`, and optionally `reason_codes`.
 `summary` contains exactly the three booleans `id_document`, `biometric` and
 `automated_checks`. `client_reference` is opaque (`^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$`).
+Each summary flag is true only when that area reached its terminal result stage
+and passed. Earlier passing sub-stages do not make the flag true when the area
+later failed or did not run. For example, `BLACKLIST_MATCH` signs
+`automated_checks: false`.
 Unknown, missing or wrongly typed fields invalidate the signature.
 
 Frozen examples live in `tests/vectors/signing_vectors.json` and are shared by
