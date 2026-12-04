@@ -255,7 +255,7 @@ async def start_biometric_verification(
 
 
 async def enqueue_biometric_verification(
-    session: AsyncSession, case_id: uuid.UUID
+    session: AsyncSession, case_id: uuid.UUID, *, reviewer_override: bool = False
 ) -> VerificationCase:
     """Mark a case in progress and queue the pipeline only after commit."""
     log.info("hook.enqueue_biometric_verification", case_id=str(case_id))
@@ -266,7 +266,11 @@ async def enqueue_biometric_verification(
     bank_id = case.bank_id
     with tenant_scope(bank_id):
         if case.status is not CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS:
-            transition_case(case, CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS)
+            transition_case(
+                case,
+                CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS,
+                reviewer_override=reviewer_override,
+            )
         case.biometric_current_stage = StageType.SELFIE_QUALITY.value
         await session.flush()
     queue_after_commit(session, lambda: dispatch_biometric_verification(bank_id, case_id))
@@ -293,7 +297,7 @@ async def reviewer_resubmit_biometrics(session: AsyncSession, case_id: uuid.UUID
         )
     case.biometric_failure_codes = []
     bank_id = case.bank_id
-    resumed = await enqueue_biometric_verification(session, case_id)
+    resumed = await enqueue_biometric_verification(session, case_id, reviewer_override=True)
     await record(
         session,
         action=AuditAction.REVIEWER_RESUBMISSION_NO_RETRY.value,
