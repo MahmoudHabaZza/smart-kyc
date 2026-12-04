@@ -65,7 +65,12 @@ bank_router = APIRouter(prefix="/bank", tags=["bank"])
 client_router = APIRouter(prefix="/client", tags=["client"])
 
 RequiredAction = Literal[
-    "UPLOAD_NEW_ID_IMAGE", "CORRECT_PERSONAL_DATA", "CAPTURE_NEW_SELFIE", "WAIT", "NONE"
+    "UPLOAD_NEW_ID_IMAGE",
+    "CORRECT_PERSONAL_DATA",
+    "CAPTURE_NEW_SELFIE",
+    "START_BIOMETRIC",
+    "WAIT",
+    "NONE",
 ]
 RedirectOutcome = Literal["verified", "rejected", "pending_review", "cancelled"]
 
@@ -280,6 +285,8 @@ def _required_action(
         return "NONE"
     if case.status is CaseStatus.VERIFIED:
         return "NONE"
+    if case.status is CaseStatus.ID_VERIFICATION_PASSED and case.review_origin == "id":
+        return "START_BIOMETRIC"
     biometric_codes = biometric_failure_codes or []
     if ErrorCode.TOTAL_UPLOAD_LIMIT_EXCEEDED.value in {*failure_codes, *biometric_codes}:
         return "NONE"

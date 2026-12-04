@@ -32,6 +32,7 @@ PAYLOAD_FIELDS = frozenset(
         "kid",
         "reason_codes",
         "summary",
+        "decision_source",
     }
 )
 SUMMARY_FIELDS = frozenset({"id_document", "biometric", "automated_checks"})
@@ -111,6 +112,9 @@ def canonical_json(payload: Mapping[str, Any]) -> bytes:
         ):
             msg = "Canonical payload reason_codes must be known application codes."
             raise ValueError(msg)
+    if payload.get("decision_source") not in {None, "automated", "manual"}:
+        msg = "decision_source must be automated or manual."
+        raise ValueError(msg)
     if payload["version"] != PAYLOAD_VERSION:
         msg = f"Unsupported canonical payload version: {payload['version']}."
         raise ValueError(msg)
@@ -133,6 +137,7 @@ def build_payload(
     reason_codes: list[str] | None,
     summary: Mapping[str, bool],
     ttl_seconds: int,
+    decision_source: str | None = None,
 ) -> dict[str, Any]:
     """Build a PII-free payload; reason codes are omitted for VERIFIED."""
     outcome_value = getattr(outcome, "value", outcome)
@@ -153,4 +158,6 @@ def build_payload(
     }
     if DecisionOutcome(outcome_value) in _REASON_OUTCOMES:
         payload["reason_codes"] = list(reason_codes or [])
+    if decision_source is not None:
+        payload["decision_source"] = decision_source
     return payload

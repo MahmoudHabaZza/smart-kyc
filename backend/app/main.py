@@ -21,6 +21,7 @@ from app.modules.audit.router import router as audit_router
 from app.modules.auth.router import router as auth_router
 from app.modules.client.router import bank_router, client_router
 from app.modules.decisions.router import router as decisions_router
+from app.modules.review.router import router as review_router
 from app.modules.signing.keys import warm_up_signing_keys
 from app.modules.signing.router import router as signing_router
 
@@ -72,3 +73,4 @@ app.include_router(signing_router)
 app.include_router(bank_router)
 app.include_router(decisions_router)
 app.include_router(client_router)
+app.include_router(review_router)

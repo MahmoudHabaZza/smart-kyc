@@ -2,11 +2,10 @@
 
 AI-powered remote identity verification for banks (Egyptian national ID).
 This repository is developed **one step per commit**; the current state is
-**Step 11B: signed decisions, bank delivery outbox and an independent mock bank
-receiver**. Automated checks and the decision are backend-triggered only.
+**Step 12: signed decisions, bank delivery, and tenant-scoped manual review**. Automated checks and the decision are backend-triggered only.
 Terminal decisions are signed with Ed25519, delivered through a durable outbox,
 can be pulled by the bank and are independently verified by a dev-only mock bank
-service; reviewer and admin APIs are still out of scope.
+service. Reviewers can inspect cases, approve, reject, request resubmission, poll notifications and view their own action history; see `docs/review.md`.
 
 ## What exists today
 
@@ -824,6 +823,15 @@ public codes (`MISSING_HEADER`, `INVALID_PAYLOAD`, `NON_CANONICAL_BODY`,
 `DELIVERY_CONFLICT`, `JWKS_UNAVAILABLE`, `JWKS_MALFORMED`, `INJECTED_FAILURE`
 and `INVALID_SIGNATURE`); they never disclose body or header contents.
 
+## Manual review
+
+Reviewer queue, detail, document, action, notification and history endpoints
+are under `/review`; see [docs/review.md](docs/review.md) for their tenant and
+disclosure rules. Create a bank reviewer with
+`python -m app.modules.auth.cli create-reviewer --bank-id <id> --email <email>`.
+Set `REVIEWER_PASSWORD` or enter a password at the prompt. Repair existing
+pending cases with `python -m app.modules.review.cli backfill`.
+
 ## Roadmap
 
 1. Step 1 — scaffolding, health check, tooling.
@@ -840,5 +848,5 @@ and `INVALID_SIGNATURE`); they never disclose body or header contents.
 11. Signed decisions and bank delivery: **Step 11B (current)** — Ed25519
    signatures, outbox, bank pull, untrusted client redirect and an independent
    mock bank receiver.
-12. Manual review APIs and reviewer notifications.
+12. Manual review, reviewer actions, notifications and history.
 13. Admin/auditor APIs, seed script, retention job and final docs.

@@ -198,3 +198,17 @@ while `FINAL` alone adds `payload`, `signature`, `kid`, `algorithm`,
 `rejected`, `pending_review` and `cancelled` and are never a decision channel.
 The mock bank stores accepted decisions with `signature_verified = true` and a
 per-delivery `delivery_attempts` count; rejected webhooks are not stored.
+
+Manual review routes to a tenant task. Its origin is centralized at the case
+transition into `PENDING_MANUAL_REVIEW`: ID stages map to `id`; selfie quality,
+liveness, face match and biometric result map to `biometric`; completeness,
+blacklist and government stages map to `automated`; a scoring decision maps to
+`decision`; a signed-decision failure maps to `signing`. The latest result's
+stable reason codes are persisted on both the case and review task. Existing
+pending cases can be repaired with `python -m app.modules.review.cli backfill`.
+
+Reviewer approval re-screens the submitted identity before any resume. ID
+origin continues at biometric start; biometric origin queues automated checks;
+automated and decision origins produce a reviewer-sourced terminal decision;
+signing origin retries the existing terminal signature. Review resubmission
+returns to `RESUBMISSION_REQUIRED` without incrementing a retry counter.

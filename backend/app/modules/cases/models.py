@@ -104,6 +104,8 @@ class VerificationCase(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
         nullable=False,
         index=True,
     )
+    review_origin: Mapped[str | None] = mapped_column(String(16))
+    review_reason_codes: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
 
     # Encrypted PII at rest (Decision 15).
     full_name: Mapped[str] = mapped_column(EncryptedString, nullable=False)

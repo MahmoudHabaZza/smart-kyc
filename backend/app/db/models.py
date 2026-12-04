@@ -24,6 +24,12 @@ from app.modules.client.correction import PersonalInfoCorrection  # noqa: F401
 from app.modules.consent.models import Consent  # noqa: F401
 from app.modules.decisions.models import Decision  # noqa: F401
 from app.modules.delivery.models import DecisionDelivery  # noqa: F401
+from app.modules.review.models import (  # noqa: F401
+    ReviewAction,
+    ReviewNotification,
+    ReviewNotificationReceipt,
+    ReviewTask,
+)
 from app.modules.scoring.models import (  # noqa: F401
     BiometricThreshold,
     ScoreEvaluation,

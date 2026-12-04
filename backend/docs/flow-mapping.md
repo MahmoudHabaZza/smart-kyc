@@ -651,3 +651,15 @@ curl -s http://localhost:8000/bank/sessions/<session-id>/decision -H "X-API-Key:
 curl -s -o /dev/null -D - http://localhost:8000/client/session/redirect \
   -H "Authorization: Bearer <client-jwt>"
 ```
+
+## Manual review deviations
+
+Manual review is an out-of-diagram side flow entered from ID, biometric,
+automated-check, decision and signing outcomes. Entering review creates a
+tenant-scoped task and polling notification in the same transaction. Reviewer
+approval first performs a new blacklist screen. An ID override resumes at
+biometric start, a biometric override dispatches automated checks after commit,
+and later origins produce or re-sign a reviewer-sourced decision. Reject
+produces a signed `MANUAL_REJECTION`. A requested resubmission returns to its
+ID or biometric step without consuming an attempt. Client responses remain
+generic and expose no review reason or reviewer action.

@@ -88,6 +88,7 @@ async def transition_case_status(
     target: CaseStatus,
     *,
     resubmission_group: ResubmissionGroup | None = None,
+    reviewer_override: bool = False,
 ) -> VerificationCase:
     """Lock a case row, validate the state change and persist it.
 
@@ -97,7 +98,7 @@ async def transition_case_status(
     case = await TenantRepository(session, VerificationCase).get(case_id, for_update=True)
     if case is None:
         raise TenantAccessDeniedError()
-    assert_valid_case_transition(case.status, target)
+    assert_valid_case_transition(case.status, target, reviewer_override=reviewer_override)
     case.status = target
     if target is CaseStatus.RESUBMISSION_REQUIRED:
         case.resubmission_group = (
@@ -106,6 +107,10 @@ async def transition_case_status(
             else ResubmissionGroup.ID.value
         )
     await session.flush()
+    if target is CaseStatus.PENDING_MANUAL_REVIEW:
+        from app.modules.review.service import create_review_task
+
+        await create_review_task(session, case)
     return case
 
 

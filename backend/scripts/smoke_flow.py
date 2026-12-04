@@ -45,9 +45,10 @@ from app.external.enums import ExternalService
 from app.external.scenario_store import set_override
 from app.modules.banks.service import create_api_key, create_bank
 from app.modules.cases.models import CaseStatus, StageResult, VerificationCase
+from app.modules.client.security import create_client_token
 from app.modules.consent.notices import CONSENT_NOTICE_VERSION
 from app.modules.decisions.models import Decision
-from app.modules.delivery.models import DecisionDelivery
+from app.modules.delivery.models import DecisionDelivery, DeliveryStatus
 from app.modules.scoring.defaults import DEFAULT_APPROVAL_THRESHOLD
 from app.modules.scoring.models import ScoreEvaluation, ScoringConfig
 from app.modules.sessions.models import SessionStatus
@@ -494,6 +495,8 @@ async def _run(
     via_mock_bank: bool,
     tamper_check: bool,
     webhook_down: int,
+    review_smoke: bool = False,
+    requeue_failed: bool = False,
 ) -> dict[str, Any]:
     outcome = _expected_outcome(scenario, expect)
     client_reference = f"smoke-{scenario}-{uuid.uuid4()}"
@@ -669,10 +672,14 @@ async def _run(
         raise RuntimeError(f"Unexpected client redirect query: {query}")
 
     evidence = await _evidence(bank_id, session_id, case_id)
-    expected_reason = _expected_reason(
-        scenario=scenario,
-        expect=outcome,
-        approval_threshold=approval_threshold,
+    expected_reason = (
+        None
+        if review_smoke
+        else _expected_reason(
+            scenario=scenario,
+            expect=outcome,
+            approval_threshold=approval_threshold,
+        )
     )
     reasons = [
         *evidence["decision_reason_codes"],
@@ -684,14 +691,38 @@ async def _run(
     ]
     if expected_reason and expected_reason not in reasons:
         raise RuntimeError(f"Expected reason {expected_reason}, got {reasons}")
-    if not expected_reason and reasons:
+    if not review_smoke and not expected_reason and reasons:
         raise RuntimeError(f"Unexpected decision reasons on happy path: {reasons}")
 
     mock_decision: dict[str, Any] | None = None
     pull_final: dict[str, Any] | None = None
     tamper_result: dict[str, Any] | None = None
+    outage_delivery_status: str | None = None
+    delivery_requeue_status: str | None = None
     if via_mock_bank and outcome != "pending_manual_review":
-        mock_decision = await _wait_for_mock_decision(str(session_id))
+        if requeue_failed:
+            deadline = time.monotonic() + 90
+            while time.monotonic() < deadline:
+                evidence = await _evidence(bank_id, session_id, case_id)
+                statuses = [row["status"] for row in evidence["deliveries"]]
+                if statuses and statuses[0] in {"permanent_failure", "expired"}:
+                    outage_delivery_status = statuses[0]
+                    break
+                await asyncio.sleep(0.5)
+            if outage_delivery_status is None:
+                raise RuntimeError("Outage smoke did not reach a terminal delivery failure.")
+            pull_final = await _pull_final_state(session_id, raw_key)
+            await _register_mock_application(client_reference, 0)
+            decision_id = uuid.UUID(evidence["decision_ids"][0])
+            from app.modules.delivery.cli import requeue as requeue_delivery
+
+            requeued_status = await requeue_delivery(decision_id)
+            if requeued_status is not DeliveryStatus.SENT:
+                raise RuntimeError(f"Delivery requeue ended in {requeued_status}.")
+            delivery_requeue_status = requeued_status.value
+            mock_decision = await _wait_for_mock_decision(str(session_id))
+        else:
+            mock_decision = await _wait_for_mock_decision(str(session_id))
         if mock_decision.get("signature_verified") is not True:
             raise RuntimeError("Mock bank did not verify the decision signature.")
         if mock_decision.get("outcome") != outcome:
@@ -704,7 +735,7 @@ async def _run(
         delivery_ids = {row["delivery_id"] for row in evidence["deliveries"]}
         if mock_decision.get("delivery_id") not in delivery_ids:
             raise RuntimeError("Mock bank delivery id does not match the platform outbox.")
-        if int(mock_decision.get("delivery_attempts", 0)) < webhook_down + 1:
+        if not requeue_failed and int(mock_decision.get("delivery_attempts", 0)) < webhook_down + 1:
             raise RuntimeError("Webhook-down injection was not retried to success.")
         if tamper_check:
             tamper_result = await _tamper_check(mock_decision)
@@ -731,8 +762,174 @@ async def _run(
         "mock_bank_decision": mock_decision,
         "pull_state": pull_state,
         "pull_final": pull_final,
+        "delivery_status_before_requeue": outage_delivery_status,
+        "delivery_requeue_status": delivery_requeue_status,
         "tamper_check": tamper_result,
         "tipping_off_check": "pass",
+    }
+
+
+async def _create_pull_key(bank_id: uuid.UUID) -> str:
+    """Create an additional short-lived smoke bank key for final pull proof."""
+    async with SessionFactory() as session:
+        with platform_scope():
+            _, raw_key = await create_api_key(session, bank_id=bank_id, label="review-smoke-pull")
+            await session.commit()
+            return raw_key
+
+
+async def _run_review(
+    scenario: str,
+    *,
+    action: str,
+    ai_scenario: str | None,
+    review_blacklist_flip: bool,
+) -> dict[str, Any]:
+    """Drive one complete review action over HTTP and verify the bank result."""
+    pending = await _run(
+        scenario,
+        expect="pending_manual_review",
+        ai_scenario=ai_scenario,
+        approval_threshold=None,
+        via_mock_bank=True,
+        tamper_check=False,
+        webhook_down=0,
+        review_smoke=True,
+    )
+    bank_id = uuid.UUID(str(pending["bank_id"]))
+    case_id = uuid.UUID(str(pending["case_id"]))
+    session_id = uuid.UUID(str(pending["session_id"]))
+    reviewer_password = f"Smk!{uuid.uuid4().hex}"
+    reviewer_email = f"reviewer-{uuid.uuid4().hex[:12]}@smoke.invalid"
+    from app.modules.auth.cli import _create_reviewer
+
+    reviewer_id = await _create_reviewer(bank_id, reviewer_email, reviewer_password)
+    async with httpx.AsyncClient(base_url=API_BASE_URL, timeout=30.0) as client:
+        login = await _request_json(
+            client,
+            "POST",
+            "/auth/login",
+            json={"email": reviewer_email, "password": reviewer_password},
+        )
+        reviewer_headers = {"Authorization": f"Bearer {login['access_token']}"}
+        queue = await _request_json(client, "GET", "/review/cases", headers=reviewer_headers)
+        detail = await _request_json(
+            client, "GET", f"/review/cases/{case_id}", headers=reviewer_headers
+        )
+        if not any(item["case_id"] == str(case_id) for item in queue["items"]):
+            raise RuntimeError("The pending case was missing from the review queue.")
+
+        if review_blacklist_flip:
+            await _set_scenario(bank_id, case_id, ExternalService.BLACKLIST, "id_match")
+        if action == "request-resubmission":
+            group = "biometric" if detail["task"]["origin"] == "biometric" else "id"
+            path = f"/review/cases/{case_id}/request-resubmission"
+            body = {"group": group, "justification": "A new capture is needed for review."}
+        else:
+            path = f"/review/cases/{case_id}/{action}"
+            body = {"justification": "Reviewed the evidence and recorded the decision."}
+        result = await _request_json(client, "POST", path, headers=reviewer_headers, json=body)
+
+        client_token = create_client_token(session_id)
+        client_headers = {"Authorization": f"Bearer {client_token}"}
+        if action == "approve" and detail["task"]["origin"] == "id" and not review_blacklist_flip:
+            # Re-enable a clean biometric mock after the targeted ID-forgery scenario.
+            await _set_ai_scenario(bank_id, case_id, "happy")
+            await _request_json(client, "POST", "/client/biometric/start", headers=client_headers)
+            await _request_json(
+                client,
+                "POST",
+                "/client/selfie",
+                files={"file": ("selfie.png", _png_bytes(), "image/png")},
+                headers=client_headers,
+            )
+            final_progress = await _poll(
+                client,
+                client_token,
+                "approved ID case to reach terminal verification",
+                lambda body: (
+                    body.get("case_status")
+                    in {CaseStatus.VERIFIED.value, CaseStatus.REJECTED.value}
+                ),
+                timeout_seconds=180.0,
+            )
+        else:
+            final_progress = await _request_json(
+                client, "GET", "/client/session", headers=client_headers
+            )
+        leaked = internal_terms_in_payload(final_progress)
+        if leaked:
+            raise RuntimeError(f"Client response leaked review internals: {leaked}")
+
+    cross_bank_id, _ = await _provision_bank("cross-bank-review", via_mock_bank=False)
+    cross_email = f"reviewer-{uuid.uuid4().hex[:12]}@smoke.invalid"
+    cross_password = f"Smk!{uuid.uuid4().hex}"
+    await _create_reviewer(cross_bank_id, cross_email, cross_password)
+    async with httpx.AsyncClient(base_url=API_BASE_URL, timeout=30.0) as client:
+        cross_login = await _request_json(
+            client,
+            "POST",
+            "/auth/login",
+            json={"email": cross_email, "password": cross_password},
+        )
+        cross = await client.get(
+            f"/review/cases/{case_id}",
+            headers={"Authorization": f"Bearer {cross_login['access_token']}"},
+        )
+    if cross.status_code != 404:
+        raise RuntimeError(f"Cross-bank reviewer received {cross.status_code}, expected 404.")
+
+    mock_decision = None
+    bank_pull = None
+    expected_final = action != "request-resubmission"
+    if expected_final:
+        mock_decision = await _wait_for_mock_decision(str(session_id))
+        detail_url = f"/decisions/{session_id}"
+        async with httpx.AsyncClient(base_url=MOCK_BANK_BASE_URL, timeout=10.0) as mock:
+            response = await mock.get(detail_url)
+            if response.status_code != 200:
+                raise RuntimeError("Mock bank did not store the signed review decision.")
+            mock_detail = response.json()
+        if mock_detail["signature_verified"] is not True:
+            raise RuntimeError("Mock bank did not verify the reviewer decision signature.")
+        if mock_detail["payload"].get("decision_source") != "manual":
+            raise RuntimeError("Signed review decision is missing decision_source=manual.")
+        if action == "reject" and mock_detail["payload"].get("reason_codes") != [
+            "MANUAL_REJECTION"
+        ]:
+            raise RuntimeError("Reviewer rejection did not carry MANUAL_REJECTION.")
+        pull_key = await _create_pull_key(bank_id)
+        async with httpx.AsyncClient(base_url=API_BASE_URL, timeout=20.0) as client:
+            bank_pull = await _request_json(
+                client,
+                "GET",
+                f"/bank/sessions/{session_id}/decision",
+                headers={"X-API-Key": pull_key},
+            )
+        if (
+            bank_pull.get("state") != "FINAL"
+            or not bank_pull.get("payload")
+            or not bank_pull.get("signature")
+        ):
+            raise RuntimeError("Bank pull did not return the signed FINAL review decision.")
+
+    if review_blacklist_flip and result.get("status") != CaseStatus.REJECTED.value:
+        raise RuntimeError("Blacklist flip did not reject the review approval.")
+    return {
+        "scenario": scenario,
+        "requested_action": action,
+        "bank_id": str(bank_id),
+        "case_id": str(case_id),
+        "session_id": str(session_id),
+        "reviewer_id": str(reviewer_id),
+        "queue_item_count": len(queue["items"]),
+        "origin": detail["task"]["origin"],
+        "action_result": result,
+        "client_progress": _progress_subset(final_progress),
+        "client_tipping_off_check": "pass",
+        "mock_bank_decision": mock_decision,
+        "bank_pull_final": bank_pull,
+        "cross_bank_status": cross.status_code,
     }
 
 
@@ -745,6 +942,7 @@ async def _main(
     via_mock_bank: bool,
     tamper_check: bool,
     webhook_down: int,
+    requeue_failed: bool,
 ) -> dict[str, Any]:
     """Run one scenario and dispose pooled connections on the same event loop."""
     try:
@@ -756,6 +954,26 @@ async def _main(
             via_mock_bank=via_mock_bank,
             tamper_check=tamper_check,
             webhook_down=webhook_down,
+            requeue_failed=requeue_failed,
+        )
+    finally:
+        await engine.dispose()
+
+
+async def _main_review(
+    scenario: str,
+    *,
+    action: str,
+    ai_scenario: str | None,
+    review_blacklist_flip: bool,
+) -> dict[str, Any]:
+    """Run reviewer work and dispose DB connections on this event loop."""
+    try:
+        return await _run_review(
+            scenario,
+            action=action,
+            ai_scenario=ai_scenario,
+            review_blacklist_flip=review_blacklist_flip,
         )
     finally:
         await engine.dispose()
@@ -795,26 +1013,58 @@ def main() -> None:
         metavar="N",
         help="Dev-only: make the mock bank return 503 for the first N attempts",
     )
+    parser.add_argument(
+        "--review",
+        choices=("approve", "reject", "request-resubmission"),
+        help="Run this pending case through the reviewer queue and selected action",
+    )
+    parser.add_argument(
+        "--review-blacklist-flip",
+        action="store_true",
+        help="Dev-only: return a blacklist match at approval time and prove safe rejection",
+    )
+    parser.add_argument(
+        "--requeue-failed",
+        action="store_true",
+        help="Dev-only outage proof: wait for permanent failure, requeue, and verify recovery",
+    )
     args = parser.parse_args()
     if args.ai_scenario is not None:
         parse_scenario(args.ai_scenario)  # fail fast with the shared allowed list
     if args.webhook_down < 0:
         parser.error("--webhook-down cannot be negative")
+    if args.webhook_down > 20:
+        parser.error("--webhook-down cannot exceed the mock bank limit of 20")
     if args.webhook_down and not args.via_mock_bank:
         parser.error("--webhook-down requires --via-mock-bank")
     if args.tamper_check and not args.via_mock_bank:
         parser.error("--tamper-check requires --via-mock-bank")
-    result = asyncio.run(
-        _main(
-            args.scenario,
-            expect=args.expect,
-            ai_scenario=args.ai_scenario,
-            approval_threshold=args.approval_threshold,
-            via_mock_bank=args.via_mock_bank,
-            tamper_check=args.tamper_check,
-            webhook_down=args.webhook_down,
+    if args.review_blacklist_flip and args.review != "approve":
+        parser.error("--review-blacklist-flip requires --review approve")
+    if args.requeue_failed and (not args.via_mock_bank or args.webhook_down < 1):
+        parser.error("--requeue-failed requires --via-mock-bank and --webhook-down N")
+    if args.review:
+        result = asyncio.run(
+            _main_review(
+                args.scenario,
+                action=args.review,
+                ai_scenario=args.ai_scenario,
+                review_blacklist_flip=args.review_blacklist_flip,
+            )
         )
-    )
+    else:
+        result = asyncio.run(
+            _main(
+                args.scenario,
+                expect=args.expect,
+                ai_scenario=args.ai_scenario,
+                approval_threshold=args.approval_threshold,
+                via_mock_bank=args.via_mock_bank,
+                tamper_check=args.tamper_check,
+                webhook_down=args.webhook_down,
+                requeue_failed=args.requeue_failed,
+            )
+        )
     print(json.dumps(result, sort_keys=True))
 
 

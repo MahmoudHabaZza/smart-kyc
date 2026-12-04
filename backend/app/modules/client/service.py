@@ -559,6 +559,8 @@ def current_step(status: SessionStatus, case_status: CaseStatus | None = None) -
             return "completed"
         if case_status is CaseStatus.ID_VERIFICATION_IN_PROGRESS:
             return "id_verification_in_progress"
+        if case_status is CaseStatus.ID_VERIFICATION_PASSED:
+            return "biometric_start"
         if case_status is CaseStatus.BIOMETRIC_AWAITING_SELFIE:
             return "selfie_capture"
         if case_status in {

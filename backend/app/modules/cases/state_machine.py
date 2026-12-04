@@ -102,10 +102,6 @@ ALLOWED_CASE_TRANSITIONS: dict[CaseStatus, frozenset[CaseStatus]] = {
     ),
     CaseStatus.PENDING_MANUAL_REVIEW: frozenset(
         {
-            # A reviewer may resume an already captured selfie. The caller
-            # validates the case is a biometric review before using this edge.
-            CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS,
-            CaseStatus.VERIFIED,
             CaseStatus.REJECTED,
             CaseStatus.RESUBMISSION_REQUIRED,
         }
@@ -115,9 +111,21 @@ ALLOWED_CASE_TRANSITIONS: dict[CaseStatus, frozenset[CaseStatus]] = {
 }
 
 
-def assert_valid_case_transition(current: CaseStatus, target: CaseStatus) -> None:
+def assert_valid_case_transition(
+    current: CaseStatus, target: CaseStatus, *, reviewer_override: bool = False
+) -> None:
     """Raise a domain error when ``current -> target`` is not permitted."""
-    if target not in ALLOWED_CASE_TRANSITIONS.get(current, frozenset()):
+    reviewer_targets = {
+        CaseStatus.ID_VERIFICATION_PASSED,
+        CaseStatus.BIOMETRIC_VERIFICATION_PASSED,
+        CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS,
+        CaseStatus.VERIFIED,
+    }
+    if target not in ALLOWED_CASE_TRANSITIONS.get(current, frozenset()) and not (
+        reviewer_override
+        and current is CaseStatus.PENDING_MANUAL_REVIEW
+        and target in reviewer_targets
+    ):
         raise InvalidStateTransitionError(current.value, target.value)
 
 
@@ -126,6 +134,7 @@ def transition_case(
     target: CaseStatus,
     *,
     resubmission_group: ResubmissionGroup | None = None,
+    reviewer_override: bool = False,
 ) -> None:
     """Validate and apply a case status change.
 
@@ -133,7 +142,7 @@ def transition_case(
     ``RESUBMISSION_REQUIRED``; it tells the frontend whether the client must
     upload a new ID or a new selfie.
     """
-    assert_valid_case_transition(entity.status, target)
+    assert_valid_case_transition(entity.status, target, reviewer_override=reviewer_override)
     entity.status = target
     if target is CaseStatus.RESUBMISSION_REQUIRED:
         entity.resubmission_group = (

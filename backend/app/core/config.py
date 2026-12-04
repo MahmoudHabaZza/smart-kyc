@@ -202,6 +202,7 @@ class Settings(BaseSettings):
 
     # Bank integration and client sessions (Step 4).
     session_ttl_seconds: int = Field(default=900, gt=0)
+    review_session_extension_seconds: int = Field(default=1800, gt=0)
     client_token_ttl_seconds: int = Field(default=600, gt=0)
     api_key_max_requests: int = Field(default=60, gt=0)
     api_key_rate_window_seconds: int = Field(default=60, gt=0)

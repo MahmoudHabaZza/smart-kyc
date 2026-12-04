@@ -163,7 +163,10 @@ and a `Z` suffix. `expires_at = issued_at + SIGNATURE_PAYLOAD_TTL_SECONDS`.
 
 Allowed top-level fields are exactly `version`, `decision_id`, `session_id`,
 `client_reference`, `bank_id`, `outcome`, `decided_at`, `issued_at`,
-`expires_at`, `nonce`, `kid`, `summary`, and optionally `reason_codes`.
+`expires_at`, `nonce`, `kid`, `summary`, and optionally `reason_codes` or
+`decision_source` (`automated` or `manual`). The optional source field is
+backward compatible with version 1 payloads. Reviewer id and justification are
+never signed or delivered.
 `summary` contains exactly the three booleans `id_document`, `biometric` and
 `automated_checks`. `client_reference` is opaque (`^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$`).
 Each summary flag is true only when that area reached its terminal result stage

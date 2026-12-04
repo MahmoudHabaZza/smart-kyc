@@ -38,9 +38,10 @@ PAYLOAD_FIELDS = frozenset(
         "kid",
         "summary",
         "reason_codes",
+        "decision_source",
     }
 )
-REQUIRED_FIELDS = PAYLOAD_FIELDS - {"reason_codes"}
+REQUIRED_FIELDS = PAYLOAD_FIELDS - {"reason_codes", "decision_source"}
 SUMMARY_FIELDS = frozenset({"id_document", "biometric", "automated_checks"})
 OUTCOMES = frozenset({"verified", "rejected", "pending_manual_review", "cancelled"})
 REASON_OUTCOMES = frozenset({"rejected", "cancelled"})
@@ -133,6 +134,9 @@ def canonical_bytes(payload: dict[str, Any]) -> bytes:
         raise VerificationError(400, "INVALID_PAYLOAD", msg)
     if any(not isinstance(value, bool) for value in summary.values()):
         msg = "Payload summary flags must be booleans."
+        raise VerificationError(400, "INVALID_PAYLOAD", msg)
+    if payload.get("decision_source") not in {None, "automated", "manual"}:
+        msg = "decision_source must be automated or manual."
         raise VerificationError(400, "INVALID_PAYLOAD", msg)
     reference = payload["client_reference"]
     if reference is not None and (

@@ -33,6 +33,10 @@ EXPECTED_TENANT_TABLES = {
     "biometric_thresholds",
     "personal_info_corrections",
     "external_scenario_overrides",
+    "review_tasks",
+    "review_notifications",
+    "review_notification_receipts",
+    "review_actions",
 }
 
 EXPECTED_PLATFORM_TABLES = {

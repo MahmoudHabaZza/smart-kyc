@@ -91,14 +91,12 @@ async def _summary(session: AsyncSession, case_id: uuid.UUID | None) -> dict[str
     from app.core.enums import AIStatus
 
     rows = (
-        (
-            await session.execute(
-                select(StageResult.stage, StageResult.status)
-                .where(StageResult.case_id == case_id)
-                .order_by(desc(StageResult.created_at))
-            )
-        ).all()
-    )
+        await session.execute(
+            select(StageResult.stage, StageResult.status)
+            .where(StageResult.case_id == case_id)
+            .order_by(desc(StageResult.created_at))
+        )
+    ).all()
     results: dict[StageType, AIStatus] = {}
     for stage, status in rows:
         results.setdefault(stage, status)
@@ -244,6 +242,9 @@ async def _attempt_signature(session: AsyncSession, decision: Decision) -> Decis
             reason_codes=list(decision.reason_codes),
             summary=await _summary(session, decision.case_id),
             ttl_seconds=settings.decision_ttl_seconds,
+            decision_source=(
+                "manual" if decision.source is DecisionSource.REVIEWER else "automated"
+            ),
         )
         canonical = canonical_json(payload)
         _signed_kid, signature = sign_canonical_payload(canonical)
@@ -375,6 +376,46 @@ async def create_decision(
     if terminal:
         await _attempt_signature(session, decision)
     return decision
+
+
+async def finalize_decision(
+    session: AsyncSession,
+    *,
+    case_id: uuid.UUID,
+    bank_id: uuid.UUID,
+    outcome: DecisionOutcome,
+    reason_codes: list[str] | None = None,
+    reviewer_user_id: uuid.UUID | None = None,
+    breakdown: dict[str, Any] | None = None,
+) -> Decision:
+    """Create or finish one terminal decision, signing and queueing delivery."""
+    if outcome not in SIGNED_OUTCOMES:
+        raise ValueError("finalize_decision requires a signed terminal outcome")
+    existing = await _find_decision(session, case_id=case_id, session_id=None)
+    if existing is None:
+        return await create_decision(
+            session,
+            bank_id=bank_id,
+            case_id=case_id,
+            outcome=outcome,
+            reason_codes=reason_codes,
+            breakdown=breakdown,
+            source=DecisionSource.REVIEWER,
+            reviewer_user_id=reviewer_user_id,
+        )
+    if existing.signature is not None:
+        return existing
+    existing.decision = outcome
+    existing.reason_codes = list(reason_codes or [])
+    existing.breakdown = dict(breakdown or {})
+    existing.source = DecisionSource.REVIEWER
+    existing.reviewer_user_id = reviewer_user_id
+    existing.signature_attempts = 0
+    existing.signature_next_attempt_at = datetime.now(UTC)
+    existing.signature_error_code = None
+    existing.nonce = str(uuid.uuid4())
+    await _attempt_signature(session, existing)
+    return existing
 
 
 async def retry_pending_signatures() -> int:
