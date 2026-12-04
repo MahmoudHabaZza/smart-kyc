@@ -1405,8 +1405,7 @@ each subject. The concrete evidence is these test names:
   external providers.
 
 
-
-## Step 12 ? Manual review (12A and 12B)
+## Step 12 - Manual review (12A and 12B)
 
 - Central review-origin derivation and ordered reason-code capture run in the
   case transition helper. Existing pending cases can be repaired with the
