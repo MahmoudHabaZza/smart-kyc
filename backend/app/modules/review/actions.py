@@ -8,6 +8,7 @@ from typing import Any
 
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.core.config import get_settings
 from app.core.enums import AIStatus, AuditActorType, DecisionOutcome, StageType
@@ -165,7 +166,7 @@ async def _manual_stage_result(
     await session.flush()
 
 
-async def perform_review_action(
+async def _perform_review_action(
     session: AsyncSession,
     *,
     bank_id: uuid.UUID,
@@ -264,7 +265,9 @@ async def perform_review_action(
                 await _manual_stage_result(session, case, origin=origin, reviewer_id=reviewer_id)
                 if origin is ReviewOrigin.ID:
                     await transition_case_status(
-                        session, case.id, CaseStatus.ID_VERIFICATION_PASSED,
+                        session,
+                        case.id,
+                        CaseStatus.ID_VERIFICATION_PASSED,
                         reviewer_override=True,
                     )
                     session_row.expires_at = datetime.now(UTC) + timedelta(
@@ -272,7 +275,9 @@ async def perform_review_action(
                     )
                 elif origin is ReviewOrigin.BIOMETRIC:
                     await transition_case_status(
-                        session, case.id, CaseStatus.BIOMETRIC_VERIFICATION_PASSED,
+                        session,
+                        case.id,
+                        CaseStatus.BIOMETRIC_VERIFICATION_PASSED,
                         reviewer_override=True,
                     )
                     from app.workers.hooks import enqueue_automated_verification
@@ -408,3 +413,32 @@ def _generic_required_action(case: VerificationCase) -> str:
     if case.status is CaseStatus.RESUBMISSION_REQUIRED:
         return "UPLOAD_NEW_ID_IMAGE" if case.resubmission_group == "id" else "CAPTURE_NEW_SELFIE"
     return "NONE"
+
+
+async def perform_review_action(
+    session: AsyncSession,
+    *,
+    bank_id: uuid.UUID,
+    case_id: uuid.UUID,
+    reviewer_id: uuid.UUID,
+    action: str,
+    justification: str,
+    group: str | None = None,
+) -> dict[str, Any]:
+    """Map optimistic-lock races to the same conflict as a locked task race."""
+    try:
+        return await _perform_review_action(
+            session,
+            bank_id=bank_id,
+            case_id=case_id,
+            reviewer_id=reviewer_id,
+            action=action,
+            justification=justification,
+            group=group,
+        )
+    except StaleDataError as exc:
+        await session.rollback()
+        raise _conflict(
+            ErrorCode.REVIEW_TASK_ALREADY_RESOLVED,
+            "This review task was resolved by another action.",
+        ) from exc

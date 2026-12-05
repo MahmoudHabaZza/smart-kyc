@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from typing import Any
 
@@ -10,13 +11,22 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.crypto import blind_index
+from app.core.disclosure import assert_no_internal_automated_terms
 from app.core.enums import AIStatus, DocumentKind, DocumentStatus, StageType, UserRole
+from app.core.errors import AppError
 from app.db.tenancy import tenant_scope
 from app.external.enums import ExternalService
 from app.external.scenario_store import set_override
 from app.modules.auth.security import create_access_token
-from app.modules.cases.models import BlacklistStatus, CaseStatus, Document, StageResult
+from app.modules.cases.models import (
+    BlacklistStatus,
+    CaseStatus,
+    Document,
+    StageResult,
+    VerificationCase,
+)
 from app.modules.cases.service import transition_case_status
+from app.modules.client.security import create_client_token
 from app.modules.decisions.models import Decision
 from app.modules.review.models import (
     ReviewAction,
@@ -277,6 +287,92 @@ async def test_review_document_content_is_case_scoped_and_has_safe_headers(
     )
 
 
+async def test_bank_reviewers_cannot_read_foreign_notifications_or_history(
+    api_client: Any,
+    session_factory: async_sessionmaker[AsyncSession],
+    seeded: dict[str, Any],
+) -> None:
+    case_b = await _review_case(session_factory, seeded["bank_b"])
+    async with session_factory() as session:
+        with tenant_scope(seeded["bank_b"]):
+            notification_id = await session.scalar(
+                select(ReviewNotification.id).where(ReviewNotification.case_id == case_b.id)
+            )
+    assert notification_id is not None
+
+    token_b = create_access_token(seeded["reviewer_b"], UserRole.BANK_REVIEWER)
+    reject = api_client.post(
+        f"/review/cases/{case_b.id}/reject",
+        headers={"Authorization": f"Bearer {token_b}"},
+        json={"justification": "Bank B reviewer rejected the evidence."},
+    )
+    assert reject.status_code == 200, reject.text
+
+    token_a = create_access_token(seeded["reviewer_a"], UserRole.BANK_REVIEWER)
+    headers_a = {"Authorization": f"Bearer {token_a}"}
+    foreign_read = api_client.post(
+        f"/review/notifications/{notification_id}/read", headers=headers_a
+    )
+    assert foreign_read.status_code == 404
+    assert api_client.get("/review/notifications", headers=headers_a).json() == {"items": []}
+    assert api_client.get("/review/my-decisions", headers=headers_a).json()["items"] == []
+
+    own_history = api_client.get(
+        "/review/my-decisions", headers={"Authorization": f"Bearer {token_b}"}
+    ).json()["items"]
+    assert len(own_history) == 1
+    assert own_history[0]["case_id"] == str(case_b.id)
+
+
+async def test_concurrent_reviewers_exactly_one_action_wins(
+    session_factory: async_sessionmaker[AsyncSession],
+    seeded: dict[str, Any],
+) -> None:
+    case = await _review_case(session_factory, seeded["bank_a"])
+    sqlite_shared_connection = asyncio.Lock()
+
+    async def act(reviewer_id: Any, action: str) -> str:
+        await sqlite_shared_connection.acquire()
+        async with session_factory() as session:
+            try:
+                from app.modules.review.actions import perform_review_action
+
+                await perform_review_action(
+                    session,
+                    bank_id=seeded["bank_a"],
+                    case_id=case.id,
+                    reviewer_id=reviewer_id,
+                    action=action,
+                    justification=f"Concurrent reviewer {action} action is authorized.",
+                )
+                await session.commit()
+                return "won"
+            except AppError as exc:
+                await session.rollback()
+                assert exc.status_code == 409
+                return "conflict"
+            finally:
+                sqlite_shared_connection.release()
+
+    outcomes = await asyncio.gather(
+        act(seeded["reviewer_a"], "approve"),
+        act(seeded["reviewer_b"], "reject"),
+    )
+    assert sorted(outcomes) == ["conflict", "won"]
+    async with session_factory() as session:
+        with tenant_scope(seeded["bank_a"]):
+            task = await session.scalar(select(ReviewTask).where(ReviewTask.case_id == case.id))
+            actions = list(
+                (
+                    await session.scalars(
+                        select(ReviewAction).where(ReviewAction.case_id == case.id)
+                    )
+                ).all()
+            )
+    assert task is not None and task.status is ReviewTaskStatus.RESOLVED
+    assert len(actions) == 1
+
+
 async def test_review_id_approval_resumes_at_generic_biometric_action(
     api_client: Any,
     session_factory: async_sessionmaker[AsyncSession],
@@ -293,6 +389,90 @@ async def test_review_id_approval_resumes_at_generic_biometric_action(
     assert response.json()["status"] == CaseStatus.ID_VERIFICATION_PASSED.value
     assert response.json()["required_action"] == "START_BIOMETRIC"
     assert "review" not in response.text.lower()
+
+
+async def test_start_biometric_action_is_not_exposed_for_non_review_id_pass(
+    api_client: Any,
+    session_factory: async_sessionmaker[AsyncSession],
+    seeded: dict[str, Any],
+) -> None:
+    """START_BIOMETRIC is a reviewer continuation, not a general ID result field."""
+    case = await _seed_case(session_factory, seeded["bank_a"])
+    async with session_factory() as session:
+        with tenant_scope(seeded["bank_a"]):
+            stored = await session.get(VerificationCase, case.id)
+            assert stored is not None
+            stored.status = CaseStatus.ID_VERIFICATION_PASSED
+            stored.review_origin = None
+            await session.commit()
+
+    response = api_client.get(
+        "/client/session",
+        headers={"Authorization": f"Bearer {create_client_token(case.session_id)}"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["required_action"] == "WAIT"
+    assert_no_internal_automated_terms(body)
+    assert "review_origin" not in body
+    assert "review_reason_codes" not in body
+
+
+@pytest.mark.parametrize(
+    ("action", "payload", "required_action", "verification_outcome"),
+    [
+        (
+            "approve",
+            {"justification": "Reviewed the submitted identity evidence."},
+            "START_BIOMETRIC",
+            "NONE",
+        ),
+        (
+            "reject",
+            {"justification": "Evidence did not meet the review policy."},
+            "NONE",
+            "VERIFICATION_REJECTED",
+        ),
+        (
+            "request-resubmission",
+            {"group": "id", "justification": "A clearer identity image is needed."},
+            "UPLOAD_NEW_ID_IMAGE",
+            "NONE",
+        ),
+    ],
+)
+async def test_client_progress_stays_generic_after_each_review_action(
+    api_client: Any,
+    session_factory: async_sessionmaker[AsyncSession],
+    seeded: dict[str, Any],
+    action: str,
+    payload: dict[str, str],
+    required_action: str,
+    verification_outcome: str,
+) -> None:
+    case = await _review_case(session_factory, seeded["bank_a"])
+    reviewer_headers = {
+        "Authorization": "Bearer "
+        + create_access_token(seeded["reviewer_a"], UserRole.BANK_REVIEWER)
+    }
+    review_response = api_client.post(
+        f"/review/cases/{case.id}/{action}", headers=reviewer_headers, json=payload
+    )
+    assert review_response.status_code == 200, review_response.text
+
+    client_response = api_client.get(
+        "/client/session",
+        headers={"Authorization": f"Bearer {create_client_token(case.session_id)}"},
+    )
+    assert client_response.status_code == 200, client_response.text
+    body = client_response.json()
+    assert body["required_action"] == required_action
+    assert body["verification_outcome"] == verification_outcome
+    assert_no_internal_automated_terms(body)
+    rendered = client_response.text.lower()
+    assert "review_reason_codes" not in rendered
+    assert "test_review" not in rendered
+    assert "manual_rejection" not in rendered
 
 
 async def test_review_resubmission_is_idempotent_and_does_not_consume_retry(
