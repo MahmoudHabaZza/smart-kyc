@@ -1435,3 +1435,49 @@ each subject. The concrete evidence is these test names:
   bytes). The CLI, signed FINAL pull assertion and short-backoff outage/requeue
   smoke mode are implemented; live outage/pull/requeue evidence could not be
   captured while the Docker engine is unavailable.
+
+### Step 12 verification follow-up — incomplete
+
+- Timeout-bounded full suite outputs:
+  - `docker compose exec -T api pytest -q --durations=15 --timeout=120`:
+    **524 passed, 1 warning in 131.38s**. This ran against the pre-refresh image,
+    which did not contain the current Step 12 migration or all host tests.
+  - `uv run --with pytest-timeout pytest -q --durations=15 --timeout=120`:
+    **552 passed, 1 warning in 99.09s**. The initial host run exposed
+    `test_concurrent_reviewers_exactly_one_action_wins`; SQLite's in-memory
+    `StaticPool` shares one connection across sessions. Review action handling
+    now maps SQLAlchemy `StaleDataError` races to the normal 409 conflict, and
+    the test serializes its use of that shared SQLite connection while checking
+    exactly one committed action.
+- A fresh temporary PostgreSQL database ran upgrade/check/downgrade/upgrade/check
+  successfully through `e2b8c4f6a1d9` in the stale API image. It did not include
+  `d3b8a19f5c42`, so it does not complete the required Step 12 migration cycle.
+  The earlier bank-row backfills in `e4b7c1a9d3f2` and
+  `f7c2a9d4b6e1` iterate the result of `SELECT id FROM banks`; an empty `banks`
+  table produces an empty iteration and requires no existing rows. Executing
+  those live selects prevents `alembic upgrade --sql` offline rendering, which
+  is why online PostgreSQL migration verification is required.
+- Quoted Step 12 regression tests present in the host suite:
+  - Blacklist gate and error fail-closed: `"test_blacklist_exact_match_blocks_approval_and_signs_rejection"`,
+    `"test_blacklist_rescreen_name_policy_and_service_failure"`.
+  - Cross-bank notifications/history and documents: `"test_bank_reviewers_cannot_read_foreign_notifications_or_history"`,
+    `"test_review_document_content_is_case_scoped_and_has_safe_headers"`,
+    `"test_reviewer_queue_blinds_pii_searches_by_blind_index_and_hides_other_bank"`.
+  - Resubmission counters and concurrent actions:
+    `"test_review_resubmission_is_idempotent_and_does_not_consume_retry"`,
+    `"test_concurrent_reviewers_exactly_one_action_wins"`.
+  - Signature/audit and client disclosure:
+    `"test_review_rejection_is_signed_manual_and_excludes_justification"`,
+    `"test_client_progress_stays_generic_after_each_review_action"`,
+    `"test_start_biometric_action_is_not_exposed_for_non_review_id_pass"`.
+- The client-action leak was `START_BIOMETRIC` appearing as a `required_action`
+  in `/client/session` for any `ID_VERIFICATION_PASSED` case. It is now limited
+  to cases whose `review_origin` is `id`; the non-review regression assertion is
+  `"test_start_biometric_action_is_not_exposed_for_non_review_id_pass"`.
+- Docker image build completed, but Compose could not recreate containers:
+  Docker Desktop returned `read-only file system` while writing containerd
+  metadata, and subsequent `docker compose ps` hung. Therefore current-image
+  full-suite verification, the Step 12 migration cycle, fresh seven-service
+  health/current evidence, all requested prefork-worker smokes, and the final
+  tag remain outstanding. Do not treat Step 12 as fully verified until those
+  gates pass.
