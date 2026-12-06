@@ -36,6 +36,7 @@ from sqlalchemy import or_, select
 from app.ai.scenario_store import ALL_COMPONENTS
 from app.ai.scenario_store import set_override as set_ai_override
 from app.ai.scenarios import parse_scenario
+from app.core.config import get_settings
 from app.core.disclosure import internal_terms_in_payload
 from app.core.enums import StageType
 from app.core.errors import ErrorCode
@@ -701,7 +702,15 @@ async def _run(
     delivery_requeue_status: str | None = None
     if via_mock_bank and outcome != "pending_manual_review":
         if requeue_failed:
-            deadline = time.monotonic() + 90
+            settings = get_settings()
+            retry_wait = sum(
+                min(
+                    settings.delivery_backoff_base_seconds * (2**attempt),
+                    settings.delivery_backoff_max_seconds,
+                )
+                for attempt in range(settings.delivery_max_attempts - 1)
+            )
+            deadline = time.monotonic() + retry_wait + 30
             while time.monotonic() < deadline:
                 evidence = await _evidence(bank_id, session_id, case_id)
                 statuses = [row["status"] for row in evidence["deliveries"]]
