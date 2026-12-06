@@ -13,6 +13,7 @@ from app.core.enums import AuditAction, AuditActorType
 from app.db.session import SessionFactory
 from app.db.tenancy import platform_scope
 from app.modules.audit.service import record
+from app.modules.auth.models import User as _User  # noqa: F401 - registers audit foreign keys
 from app.modules.decisions.models import Decision
 from app.modules.delivery.models import DecisionDelivery, DeliveryStatus
 from app.modules.delivery.service import send_one_delivery
