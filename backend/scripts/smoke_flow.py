@@ -844,16 +844,24 @@ async def _run_review(
 
         client_token = create_client_token(session_id)
         client_headers = {"Authorization": f"Bearer {client_token}"}
+        review_client_responses: list[Any] = []
         if action == "approve" and detail["task"]["origin"] == "id" and not review_blacklist_flip:
             # Re-enable a clean biometric mock after the targeted ID-forgery scenario.
             await _set_ai_scenario(bank_id, case_id, "happy")
-            await _request_json(client, "POST", "/client/biometric/start", headers=client_headers)
+            await _request_json(
+                client,
+                "POST",
+                "/client/biometric/start",
+                headers=client_headers,
+                client_responses=review_client_responses,
+            )
             await _request_json(
                 client,
                 "POST",
                 "/client/selfie",
                 files={"file": ("selfie.png", _png_bytes(), "image/png")},
                 headers=client_headers,
+                client_responses=review_client_responses,
             )
             final_progress = await _poll(
                 client,
@@ -863,15 +871,21 @@ async def _run_review(
                     body.get("case_status")
                     in {CaseStatus.VERIFIED.value, CaseStatus.REJECTED.value}
                 ),
+                client_responses=review_client_responses,
                 timeout_seconds=180.0,
             )
         else:
             final_progress = await _request_json(
-                client, "GET", "/client/session", headers=client_headers
+                client,
+                "GET",
+                "/client/session",
+                headers=client_headers,
+                client_responses=review_client_responses,
             )
-        leaked = internal_terms_in_payload(final_progress)
-        if leaked:
-            raise RuntimeError(f"Client response leaked review internals: {leaked}")
+        for response_payload in review_client_responses:
+            leaked = internal_terms_in_payload(response_payload)
+            if leaked:
+                raise RuntimeError(f"Client response leaked review internals: {leaked}")
 
     cross_bank_id, _ = await _provision_bank("cross-bank-review", via_mock_bank=False)
     cross_email = f"reviewer-{uuid.uuid4().hex[:12]}@smoke.invalid"
@@ -939,6 +953,7 @@ async def _run_review(
         "action_result": result,
         "client_progress": _progress_subset(final_progress),
         "client_tipping_off_check": "pass",
+        "client_responses_checked_after_action": len(review_client_responses),
         "mock_bank_decision": mock_decision,
         "bank_pull_final": bank_pull,
         "cross_bank_status": cross.status_code,
