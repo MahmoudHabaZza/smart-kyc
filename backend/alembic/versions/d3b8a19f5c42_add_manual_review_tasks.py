@@ -102,6 +102,7 @@ def upgrade() -> None:
     )
     op.create_index("ix_review_notifications_task_id", "review_notifications", ["task_id"])
     op.create_index("ix_review_notifications_case_id", "review_notifications", ["case_id"])
+    op.create_index("ix_review_notifications_bank_id", "review_notifications", ["bank_id"])
     op.create_table(
         "review_notification_receipts",
         sa.Column("id", sa.Uuid(), nullable=False),
@@ -127,6 +128,9 @@ def upgrade() -> None:
         "ix_review_notification_receipts_notification_id",
         "review_notification_receipts",
         ["notification_id"],
+    )
+    op.create_index(
+        "ix_review_notification_receipts_bank_id", "review_notification_receipts", ["bank_id"]
     )
     op.create_table(
         "review_actions",
@@ -157,10 +161,14 @@ def upgrade() -> None:
         ("review_actions", "reviewer_user_id"),
     ):
         op.create_index(f"ix_review_actions_{column}", table, [column])
+    op.create_index("ix_review_actions_bank_id", "review_actions", ["bank_id"])
+    op.create_index("ix_review_tasks_bank_id", "review_tasks", ["bank_id"])
 
 
 def downgrade() -> None:
     """Remove review records while retaining the prior case model."""
+    op.drop_index("ix_review_tasks_bank_id", table_name="review_tasks")
+    op.drop_index("ix_review_actions_bank_id", table_name="review_actions")
     op.drop_index("ix_review_actions_reviewer_user_id", table_name="review_actions")
     op.drop_index("ix_review_actions_case_id", table_name="review_actions")
     op.drop_index("ix_review_actions_task_id", table_name="review_actions")
@@ -169,9 +177,13 @@ def downgrade() -> None:
         "ix_review_notification_receipts_notification_id",
         table_name="review_notification_receipts",
     )
+    op.drop_index(
+        "ix_review_notification_receipts_bank_id", table_name="review_notification_receipts"
+    )
     op.drop_table("review_notification_receipts")
     op.drop_index("ix_review_notifications_case_id", table_name="review_notifications")
     op.drop_index("ix_review_notifications_task_id", table_name="review_notifications")
+    op.drop_index("ix_review_notifications_bank_id", table_name="review_notifications")
     op.drop_table("review_notifications")
     op.drop_index("uq_review_tasks_open_case", table_name="review_tasks")
     op.drop_index("ix_review_tasks_case_id", table_name="review_tasks")
