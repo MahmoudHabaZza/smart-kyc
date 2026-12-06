@@ -414,7 +414,11 @@ async def _wait_for_mock_decision(
 
 
 async def _pull_non_final_state(
-    client: httpx.AsyncClient, session_id: uuid.UUID, raw_key: str
+    client: httpx.AsyncClient,
+    session_id: uuid.UUID,
+    raw_key: str,
+    *,
+    allow_pending: bool = False,
 ) -> dict[str, Any]:
     """Prove a non-final pull carries no signed payload or signature."""
     body = await _request_json(
@@ -423,8 +427,10 @@ async def _pull_non_final_state(
         f"/bank/sessions/{session_id}/decision",
         headers={"X-API-Key": raw_key},
     )
-    if body.get("state") != "PENDING_REVIEW":
-        raise RuntimeError(f"Expected PENDING_REVIEW pull, got {body.get('state')}")
+    allowed_states = {"PENDING_REVIEW", "PENDING"} if allow_pending else {"PENDING_REVIEW"}
+    if body.get("state") not in allowed_states:
+        expected = ", ".join(sorted(allowed_states))
+        raise RuntimeError(f"Expected {expected} pull, got {body.get('state')}")
     if "payload" in body or "signature" in body:
         raise RuntimeError("A non-final pull disclosed signed decision material.")
     return body
@@ -644,7 +650,9 @@ async def _run(
         if via_mock_bank and outcome == "pending_manual_review":
             # The bank API client is still open here; a pending review has
             # no signed delivery for the mock receiver to verify.
-            pull_state = await _pull_non_final_state(client, session_id, raw_key)
+            pull_state = await _pull_non_final_state(
+                client, session_id, raw_key, allow_pending=review_smoke
+            )
 
     for payload in client_responses:
         leaked_terms = internal_terms_in_payload(payload)
