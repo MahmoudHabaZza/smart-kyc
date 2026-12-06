@@ -203,7 +203,10 @@ async def send_one_delivery(session: AsyncSession, delivery_id: uuid.UUID) -> bo
                 delivery.status = DeliveryStatus.PERMANENT_FAILURE
                 delivery.error_code = ErrorCode.CALLBACK_FAILED.value
             else:
-                delivery.status = DeliveryStatus.FAILED
+                # A transient response remains retryable until this attempt has
+                # consumed the configured retry budget. At that point the
+                # outbox row is terminal and must be eligible for requeue.
+                delivery.status = DeliveryStatus.PERMANENT_FAILURE
                 delivery.error_code = ErrorCode.CALLBACK_FAILED.value
             delivery.next_attempt_at = None
             await _audit(

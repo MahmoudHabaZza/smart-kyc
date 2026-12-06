@@ -751,6 +751,45 @@ async def test_missing_callback_url_is_audited_as_rejected(
     assert AuditAction.DECISION_DELIVERY_QUEUED.value in actions
 
 
+async def test_exhausted_transient_delivery_becomes_requeueable_permanent_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+    seeded: dict[str, Any],
+) -> None:
+    """The last transient failure is terminal and can be manually requeued."""
+    from app.core.config import get_settings
+
+    _case_id, _session_id, decision_id = await _signed_case(session_factory, seeded["bank_a"])
+    delivery = await _delivery(session_factory, decision_id)
+    settings = get_settings()
+    async with session_factory() as session:
+        with platform_scope():
+            await session.execute(
+                update(DecisionDelivery)
+                .where(DecisionDelivery.id == delivery.id)
+                .values(attempts=settings.delivery_max_attempts - 1)
+            )
+            await session.commit()
+    target = CallbackTarget(
+        host="bank-a.example", port=443, pinned_ip="93.184.216.34", scheme="https",
+        send_url="https://93.184.216.34/callback", host_header="bank-a.example",
+    )
+
+    async def fake_post(_self: httpx.AsyncClient, url: str, **_kwargs: Any) -> httpx.Response:
+        return httpx.Response(503, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(delivery_service, "resolve_callback_target", lambda _value: target)
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    async with session_factory() as session:
+        assert await delivery_service.send_one_delivery(session, delivery.id) is False
+        await session.commit()
+
+    stored = await _delivery(session_factory, decision_id)
+    assert stored.attempts == settings.delivery_max_attempts
+    assert stored.status is DeliveryStatus.PERMANENT_FAILURE
+    assert stored.next_attempt_at is None
+
+
 async def test_expired_and_unsafe_deliveries_never_send(
     monkeypatch: pytest.MonkeyPatch,
     session_factory: async_sessionmaker[AsyncSession],
