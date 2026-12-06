@@ -710,7 +710,10 @@ async def _run(
                 )
                 for attempt in range(settings.delivery_max_attempts - 1)
             )
-            deadline = time.monotonic() + retry_wait + 30
+            # Celery beat polls the outbox periodically, so every retry can
+            # arrive up to one scan interval after its backoff expires.
+            scan_wait = settings.delivery_scan_seconds * settings.delivery_max_attempts
+            deadline = time.monotonic() + retry_wait + scan_wait + 30
             while time.monotonic() < deadline:
                 evidence = await _evidence(bank_id, session_id, case_id)
                 statuses = [row["status"] for row in evidence["deliveries"]]
