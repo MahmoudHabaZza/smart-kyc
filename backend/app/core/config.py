@@ -189,7 +189,9 @@ class Settings(BaseSettings):
     signing_keys: Annotated[dict[str, str], NoDecode] = Field(default_factory=dict)
     signing_active_kid: str = ""
     # Canonical-payload replay window and callback/outbox policy.
-    decision_ttl_seconds: int = Field(default=300, gt=0)
+    # Must outlive the full default delivery retry/backoff window so a valid
+    # signed decision remains pullable while callbacks are being retried.
+    decision_ttl_seconds: int = Field(default=900, gt=0)
     delivery_timeout_seconds: float = Field(default=5.0, gt=0)
     delivery_max_attempts: int = Field(default=8, gt=0)
     delivery_backoff_base_seconds: float = Field(default=2.0, gt=0)

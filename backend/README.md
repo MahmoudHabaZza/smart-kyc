@@ -608,8 +608,9 @@ microsecond UTC timestamps ending in `Z`. The version-1 payload contains only
 `version`, `decision_id`, `session_id`, `client_reference`, `bank_id`, `outcome`,
 `decided_at`, `issued_at`, `expires_at`, `nonce`, `kid`, `summary`, plus
 `reason_codes` for `rejected`/`cancelled`. No score, threshold, PII or image is
-ever signed or disclosed to the applicant. `decision_ttl_seconds` (300) bounds
-replay by both the bank pull and the delivery worker. The exact contract,
+ever signed or disclosed to the applicant. `decision_ttl_seconds` (900) bounds
+replay by both the bank pull and the delivery worker, and keeps the signed
+payload valid through the default callback retry schedule. The exact contract,
 frozen vectors and Python/Node examples are in `docs/bank-integration.md`.
 
 `create_decision` is idempotent per case/session. A signing failure for
