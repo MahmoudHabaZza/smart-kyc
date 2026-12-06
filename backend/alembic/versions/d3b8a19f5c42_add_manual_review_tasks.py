@@ -11,6 +11,7 @@ from collections.abc import Sequence
 
 import sqlalchemy as sa
 from alembic import op
+from sqlalchemy.dialects import postgresql
 
 revision: str = "d3b8a19f5c42"
 down_revision: str | None = "e2b8c4f6a1d9"
@@ -21,10 +22,22 @@ depends_on: str | Sequence[str] | None = None
 def upgrade() -> None:
     """Add centralized review context and tenant scoped review records."""
     bind = op.get_bind()
-    origin = sa.Enum("id", "biometric", "automated", "decision", "signing", name="review_origin")
-    status = sa.Enum("OPEN", "RESOLVED", name="review_task_status")
-    resolution = sa.Enum(
-        "APPROVED", "REJECTED", "RESUBMISSION_REQUESTED", name="review_resolution"
+    origin = postgresql.ENUM(
+        "id",
+        "biometric",
+        "automated",
+        "decision",
+        "signing",
+        name="review_origin",
+        create_type=False,
+    )
+    status = postgresql.ENUM("OPEN", "RESOLVED", name="review_task_status", create_type=False)
+    resolution = postgresql.ENUM(
+        "APPROVED",
+        "REJECTED",
+        "RESUBMISSION_REQUESTED",
+        name="review_resolution",
+        create_type=False,
     )
     for enum in (origin, status, resolution):
         enum.create(bind, checkfirst=True)
@@ -44,8 +57,12 @@ def upgrade() -> None:
         sa.Column("status", status, nullable=False, server_default="OPEN"),
         sa.Column("origin", origin, nullable=False),
         sa.Column("reason_codes", sa.JSON(), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.Column("resolved_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("resolved_by", sa.Uuid(), nullable=True),
         sa.Column("resolution", resolution, nullable=True),
@@ -72,8 +89,12 @@ def upgrade() -> None:
         sa.Column("case_id", sa.Uuid(), nullable=False),
         sa.Column("origin", origin, nullable=False),
         sa.Column("reason_codes", sa.JSON(), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.ForeignKeyConstraint(["bank_id"], ["banks.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["task_id"], ["review_tasks.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["case_id"], ["verification_cases.id"], ondelete="CASCADE"),
@@ -88,10 +109,16 @@ def upgrade() -> None:
         sa.Column("notification_id", sa.Uuid(), nullable=False),
         sa.Column("user_id", sa.Uuid(), nullable=False),
         sa.Column("read_at", sa.DateTime(timezone=True), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.ForeignKeyConstraint(["bank_id"], ["banks.id"], ondelete="CASCADE"),
-        sa.ForeignKeyConstraint(["notification_id"], ["review_notifications.id"], ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(
+            ["notification_id"], ["review_notifications.id"], ondelete="CASCADE"
+        ),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("notification_id", "user_id", name="uq_review_receipt_user"),
@@ -112,8 +139,12 @@ def upgrade() -> None:
         sa.Column("outcome", sa.String(32), nullable=False),
         sa.Column("reason_code", sa.String(64), nullable=False),
         sa.Column("justification", sa.Text(), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.ForeignKeyConstraint(["bank_id"], ["banks.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["task_id"], ["review_tasks.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["case_id"], ["verification_cases.id"], ondelete="CASCADE"),
