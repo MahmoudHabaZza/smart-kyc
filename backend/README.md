@@ -222,6 +222,57 @@ uv run alembic upgrade head
 uv run uvicorn app.main:app --reload
 ```
 
+## Troubleshooting
+
+### PostgreSQL password authentication fails after a password change
+
+PostgreSQL reads `POSTGRES_PASSWORD` only when its data directory is initialized.
+Changing `.env` later updates the password sent by Compose but does not update the
+role password already stored in the existing `postgres_data` volume. Check that
+`POSTGRES_USER`, `POSTGRES_DB`, `POSTGRES_PASSWORD`, and `DATABASE_URL` agree,
+including any `.env` values overriding the Compose defaults.
+
+First repair the existing development database through its local socket, passing
+the password through the container environment rather than putting it in shell
+history:
+
+```bash
+docker compose exec -T postgres sh -c \
+  'psql -U "$POSTGRES_USER" -d postgres -v user="$POSTGRES_USER" -v pw="$POSTGRES_PASSWORD"' \
+  <<'SQL'
+ALTER USER :"user" WITH PASSWORD :'pw';
+SQL
+docker compose exec -T postgres sh -c \
+  'PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select 1"'
+```
+
+Passwords containing URL-reserved characters must be percent-encoded in
+`DATABASE_URL` (for example, `@` becomes `%40`); the raw value remains in
+`POSTGRES_PASSWORD`. The supplied development password is alphanumeric plus
+underscores so the example URL needs no encoding.
+
+Only as a last resort, and only for disposable local development/test data, stop
+Compose with plain `docker compose down`, verify the exact project-scoped
+`<compose-project>_postgres_data` volume, then remove only that PostgreSQL data
+volume and start Compose again. This deletes that database's contents. Never
+remove Redis, document-storage, or mock-bank volumes to repair PostgreSQL auth.
+
+If Docker reports a read-only filesystem or containerd metadata write failure,
+restart Docker Desktop, free disk space on C:, then run `wsl --shutdown` from an
+elevated Windows terminal if needed. Do not prune or recreate application data
+volumes to work around a broken Docker engine.
+
+### Fresh PostgreSQL migration verification
+
+With Compose running, use the reusable cycle script. It reads the effective
+`DATABASE_URL` from the API container, creates a uniquely named temporary DB,
+runs both schema comparisons around a full downgrade/upgrade, and drops only
+that temporary DB:
+
+```bash
+docker compose exec -T api python scripts/migration_cycle.py
+```
+
 Set `BOOTSTRAP_ADMIN_PASSWORD` in your shell and run
 `uv run python -m app.modules.auth.bootstrap_admin --email ... --full-name ...`
 to create the first admin.

@@ -35,8 +35,7 @@ services:
     build:
       context: .
       target: dev
-    command: >-
-      sh -c "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log"
+    command: sh scripts/start_api.sh
     healthcheck:
       test:
         - CMD
