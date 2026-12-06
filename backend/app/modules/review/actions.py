@@ -209,7 +209,11 @@ async def _perform_review_action(
             .limit(1)
         )
         if task.status is ReviewTaskStatus.RESOLVED:
-            if previous is not None and previous.action == action:
+            if (
+                previous is not None
+                and previous.action == action
+                and previous.reviewer_user_id == reviewer_id
+            ):
                 return {
                     "case_id": str(case.id),
                     "status": case.status.value,

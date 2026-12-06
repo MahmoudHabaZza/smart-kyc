@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import os
+import subprocess
+import sys
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
+import asyncpg
 import pytest
 import pytest_asyncio
 from sqlalchemy import func, select
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.enums import UserRole
@@ -39,11 +43,34 @@ pytestmark = [
 
 @pytest_asyncio.fixture
 async def postgres_review_case() -> AsyncIterator[dict[str, Any]]:
-    database_url = os.environ["DATABASE_URL"]
-    engine = create_async_engine(database_url, pool_size=5, max_overflow=5)
+    base_url = make_url(os.environ["DATABASE_URL"])
+    admin_url = base_url.set(database="postgres")
+    database_name = f"review_race_{uuid.uuid4().hex[:12]}"
+    admin = await asyncpg.connect(
+        host=admin_url.host,
+        port=admin_url.port or 5432,
+        user=admin_url.username,
+        password=admin_url.password,
+        database=admin_url.database,
+    )
+    await admin.execute(f'CREATE DATABASE "{database_name}"')
+    test_url = base_url.set(database=database_name)
+    child_env = os.environ.copy()
+    child_env["DATABASE_URL"] = test_url.render_as_string(hide_password=False)
+    try:
+        subprocess.run(
+            [sys.executable, "-m", "alembic", "upgrade", "head"],
+            env=child_env,
+            check=True,
+        )
+    except BaseException:
+        await admin.execute(f'DROP DATABASE IF EXISTS "{database_name}"')
+        await admin.close()
+        raise
+
+    engine = create_async_engine(test_url, pool_size=5, max_overflow=5)
     factory = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
     suffix = uuid.uuid4().hex
-    bank = None
     try:
         async with factory() as session:
             with platform_scope():
@@ -101,14 +128,14 @@ async def postgres_review_case() -> AsyncIterator[dict[str, Any]]:
             "factory": factory,
         }
     finally:
-        if bank is not None:
-            async with factory() as session:
-                with platform_scope():
-                    existing = await session.get(type(bank), bank.id)
-                    if existing is not None:
-                        await session.delete(existing)
-                        await session.commit()
         await engine.dispose()
+        await admin.execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            "WHERE datname = $1 AND pid <> pg_backend_pid()",
+            database_name,
+        )
+        await admin.execute(f'DROP DATABASE IF EXISTS "{database_name}"')
+        await admin.close()
 
 
 async def _approve(
