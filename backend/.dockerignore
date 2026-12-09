@@ -14,3 +14,7 @@ htmlcov
 *.log
 *.bundle
 storage_data
+
+backups/
+*.dump
+*.tar

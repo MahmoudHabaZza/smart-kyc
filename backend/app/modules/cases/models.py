@@ -113,6 +113,9 @@ class VerificationCase(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
     address: Mapped[str] = mapped_column(EncryptedString, nullable=False)
     national_id: Mapped[str] = mapped_column(EncryptedString, nullable=False)
     national_id_blind_index: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    pii_erased: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     gender: Mapped[Gender] = mapped_column(
         SAEnum(Gender, values_callable=enum_db_values, name="gender"), nullable=False
     )

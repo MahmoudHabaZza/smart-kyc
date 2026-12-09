@@ -33,3 +33,7 @@ Desktop.ini
 # Runtime data
 *.log
 storage_data/
+backups/
+*.dump
+*.backup.tar
+*.tar

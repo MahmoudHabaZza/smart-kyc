@@ -57,7 +57,7 @@ async def main() -> int:
             )
             if result.returncode:
                 return result.returncode
-        print("\nMigration cycle passed through a13f0c9b7e21.", flush=True)
+        print("\nMigration cycle passed through head.", flush=True)
         return 0
     finally:
         await connection.execute(

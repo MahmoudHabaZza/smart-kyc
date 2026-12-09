@@ -63,6 +63,10 @@ celery_app.conf.update(
             "task": "app.workers.tasks.deliver_due_decisions",
             "schedule": settings.delivery_scan_seconds,
         },
+        "privacy-retention-daily": {
+            "task": "app.workers.tasks.run_retention",
+            "schedule": 86400.0,
+        },
     },
 )
 

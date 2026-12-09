@@ -283,6 +283,14 @@ def dispatch_automated_verification(bank_id: uuid.UUID, case_id: uuid.UUID) -> N
     enqueue_automated_verification(case_id, bank_id)
 
 
+@celery_app.task(name="app.workers.tasks.run_retention", acks_late=True)
+def run_retention() -> dict[str, int]:
+    """Run the daily PII and document retention sweep."""
+    from app.modules.retention.service import run_retention
+
+    return _run_async(run_retention(dry_run=False))
+
+
 _DECISION_READY_STATUSES = frozenset(
     {CaseStatus.AUTOMATED_CHECKS_PASSED, CaseStatus.DECISION_IN_PROGRESS}
 )

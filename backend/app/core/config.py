@@ -115,6 +115,8 @@ class Settings(BaseSettings):
         default_factory=lambda: ["JPEG", "PNG", "WEBP"], min_length=1
     )
     document_retention_days: int = Field(default=90, gt=0)
+    pii_retention_days: int = Field(default=365, gt=0)
+    retention_batch_size: int = Field(default=100, gt=0, le=1000)
     document_orphan_cleanup_seconds: int = Field(default=3600, gt=0)
     id_upload_max_requests: int = Field(default=20, gt=0)
     id_upload_window_seconds: int = Field(default=300, gt=0)
