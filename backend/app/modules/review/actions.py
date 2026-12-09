@@ -51,7 +51,9 @@ from app.modules.sessions.models import SessionStatus, VerificationSession
 from app.modules.sessions.state_machine import transition_session
 
 _ORIGIN_STAGE = {
-    ReviewOrigin.ID: StageType.ID_RESULT,
+    # Scoring consumes the concrete forgery stage. ID_RESULT is only a
+    # pipeline summary and cannot complete the forgery authenticity component.
+    ReviewOrigin.ID: StageType.FORGERY_DETECTION,
     ReviewOrigin.BIOMETRIC: StageType.BIOMETRIC_RESULT,
     ReviewOrigin.AUTOMATED: StageType.AUTOMATED_CHECKS_RESULT,
     ReviewOrigin.DECISION: StageType.AUTOMATED_CHECKS_RESULT,
@@ -153,7 +155,10 @@ async def _manual_stage_result(
 ) -> None:
     latest = await session.scalar(
         select(StageResult)
-        .where(StageResult.case_id == case.id)
+        .where(
+            StageResult.case_id == case.id,
+            StageResult.stage == _ORIGIN_STAGE[origin],
+        )
         .order_by(desc(StageResult.attempt_number))
         .limit(1)
     )
@@ -162,7 +167,10 @@ async def _manual_stage_result(
             bank_id=case.bank_id,
             case_id=case.id,
             stage=_ORIGIN_STAGE[origin],
-            score=latest.score if latest is not None else 1.0,
+            # Reviewer approval is an explicit override of the flagged stage.
+            # Carrying its low model score forward would route the same case
+            # straight back to review during unattended scoring.
+            score=1.0,
             status=AIStatus.PASS,
             indicators={"manually_passed": True, "reviewer_id": str(reviewer_id)},
             attempt_number=latest.attempt_number if latest is not None else 1,

@@ -1,11 +1,17 @@
 """Read-only audit endpoints (admin/auditor only)."""
+# mypy: disable-error-code=no-untyped-def
 
 from __future__ import annotations
 
+import csv
+import io
+import json
 import uuid
+from collections.abc import Iterator
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +23,7 @@ from app.modules.audit.service import ChainVerification, verify_chain
 from app.modules.auth.deps import require_roles
 
 router = APIRouter(prefix="/audit", tags=["audit"])
+MAX_EXPORT_ROWS = 10_000
 
 admin_or_auditor = require_roles(UserRole.PLATFORM_ADMIN, UserRole.AUDITOR)
 
@@ -96,3 +103,62 @@ async def verify(
 ) -> ChainVerification:
     """Report the first broken sequence number, if the chain was tampered with."""
     return await verify_chain(session)
+
+
+@router.get("/export", summary="Stream a bounded PII-free audit export")
+async def export_logs(
+    format: str = Query("json", pattern="^(json|csv)$"),
+    limit: int = Query(1000, ge=1, le=MAX_EXPORT_ROWS),
+    _: object = Depends(admin_or_auditor),
+    session: AsyncSession = Depends(get_db_session),
+) -> StreamingResponse:
+    """Export identifiers and action names only; omit metadata, IP and user agent."""
+    rows = (
+        await session.scalars(select(AuditLog).order_by(AuditLog.sequence_number).limit(limit))
+    ).all()
+    records = [
+        {
+            "sequence_number": r.sequence_number,
+            "actor_type": r.actor_type.value,
+            "actor_id": str(r.actor_id) if r.actor_id else "",
+            "bank_id": str(r.bank_id) if r.bank_id else "",
+            "action": r.action,
+            "target_type": r.target_type,
+            "target_id": r.target_id or "",
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]
+    if format == "csv":
+
+        def csv_rows() -> Iterator[str]:
+            stream = io.StringIO()
+            writer = csv.DictWriter(
+                stream,
+                fieldnames=list(records[0])
+                if records
+                else [
+                    "sequence_number",
+                    "actor_type",
+                    "actor_id",
+                    "bank_id",
+                    "action",
+                    "target_type",
+                    "target_id",
+                    "created_at",
+                ],
+            )
+            writer.writeheader()
+            yield stream.getvalue()
+            stream.seek(0)
+            stream.truncate(0)
+            for item in records:
+                writer.writerow(item)
+                yield stream.getvalue()
+                stream.seek(0)
+                stream.truncate(0)
+
+        return StreamingResponse(csv_rows(), media_type="text/csv")
+    return StreamingResponse(
+        (json.dumps(item) + "\n" for item in records), media_type="application/x-ndjson"
+    )

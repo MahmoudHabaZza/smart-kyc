@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import cast
+from typing import Any, cast
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
+from starlette.middleware.base import BaseHTTPMiddleware
 
 from app import __version__
 from app.ai.registry import warm_up_providers
@@ -17,6 +18,7 @@ from app.core.errors import register_exception_handlers
 from app.core.health import router as health_router
 from app.core.logging import configure_logging, get_logger
 from app.db.session import engine
+from app.modules.admin.router import router as admin_router
 from app.modules.audit.router import router as audit_router
 from app.modules.auth.router import router as auth_router
 from app.modules.client.router import bank_router, client_router
@@ -58,6 +60,22 @@ app = FastAPI(
 )
 
 register_exception_handlers(app)
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next: Any) -> Response:
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if request.headers.get("authorization") and "json" in response.headers.get(
+            "content-type", ""
+        ):
+            response.headers["Cache-Control"] = "no-store"
+        return cast(Response, response)
+
+
+app.add_middleware(SecurityHeadersMiddleware)
 if settings.cors_allowed_origins:
     app.add_middleware(
         CORSMiddleware,
@@ -69,6 +87,7 @@ if settings.cors_allowed_origins:
 app.include_router(health_router)
 app.include_router(auth_router)
 app.include_router(audit_router)
+app.include_router(admin_router)
 app.include_router(signing_router)
 app.include_router(bank_router)
 app.include_router(decisions_router)

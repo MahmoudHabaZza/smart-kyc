@@ -1488,9 +1488,21 @@ cover them. At the start of Step 12.2, the requested `forgery_suspected`
 ID-origin approval smoke was attempted and exposed a continuation defect:
 review approval advanced to biometrics without first extracting an ID portrait.
 The fix queues portrait extraction on approval when no active portrait exists.
-The requested three live smokes (ID-origin forgery approval, biometric-origin
-liveness rejection, and ambiguous face-match resubmission) remain pending until
-their post-fix Compose runs are recorded below. No pass is claimed here.
+Post-fix live Compose results:
+
+- `happy --ai-scenario liveness_suspicious --review reject --via-mock-bank`:
+  biometric-origin review, `rejected`, signed mock-bank decision present,
+  `client_tipping_off_check=pass`, one client response checked.
+- `happy --ai-scenario face_ambiguous --review request-resubmission
+  --via-mock-bank`: biometric-origin review, `resubmission_required`, generic
+  `CAPTURE_NEW_SELFIE` action, `client_tipping_off_check=pass`, one client
+  response checked; review reason disclosure assertions passed.
+- `happy --ai-scenario forgery_suspicious --review approve --via-mock-bank`:
+  **failed**. It reached automated scoring but returned to manual review because
+  the approved forgery score still fell below the scoring floor. The final
+  source change now records the reviewer override as score `1.0`; the required
+  Compose rerun is unrun because this task has consumed both allowed build
+  attempts. This smoke is not marked passed.
 
 - Commits: `70809fe` adds review regression coverage; `e97b9db` contains the
   harmless formatting-only cleanup; `1d85857` shares the API/worker image,

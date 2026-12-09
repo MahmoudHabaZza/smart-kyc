@@ -69,7 +69,7 @@ async def _review_case(session_factory: async_sessionmaker[AsyncSession], bank_i
 @pytest.mark.parametrize(
     ("stage", "origin"),
     [
-        (StageType.ID_RESULT, ReviewOrigin.ID),
+        (StageType.FORGERY_DETECTION, ReviewOrigin.ID),
         (StageType.BIOMETRIC_RESULT, ReviewOrigin.BIOMETRIC),
         (StageType.BLACKLIST_SCREENING, ReviewOrigin.AUTOMATED),
         (StageType.AUTOMATED_CHECKS_RESULT, ReviewOrigin.AUTOMATED),
