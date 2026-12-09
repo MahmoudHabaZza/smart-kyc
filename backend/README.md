@@ -139,11 +139,20 @@ does not start reliably there. If you must run a worker directly on Windows, add
 normal Linux prefork pool. Do not use the host workaround to judge the Compose
 stack.
 
-### Dev disk hygiene
+### Docker disk hygiene
 
-`docker builder prune` is safe for reclaiming disposable build cache. Never run
-`docker compose down -v` or `docker volume prune` unless you intend to erase
-local development database, Redis, uploaded-document and mock-bank receiver data.
+Check free space before and after image builds. Keep at least 7 GB free on C:
+and 30 GB free on D:. The small `Docker\wsl\main\ext4.vhdx` on C: is expected;
+Docker's `docker_data.vhdx` belongs on D:. Leave both files in place for Docker
+Desktop to manage. Do not delete, move or rename either VHDX file.
+
+Use `docker system df -v` to review image, build-cache and volume use. To reclaim
+disposable build artifacts, `docker builder prune -f` clears build cache and
+`docker image prune -f` removes dangling images. These commands preserve named
+volumes. `docker compose down` also preserves the PostgreSQL, Redis, document
+storage and mock-bank volumes. Do not use `docker compose down -v`,
+`docker volume prune`, `docker volume rm` or `docker system prune` for routine
+cleanup.
 
 ### Security keys and startup
 

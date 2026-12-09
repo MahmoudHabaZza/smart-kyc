@@ -1436,7 +1436,7 @@ each subject. The concrete evidence is these test names:
   smoke mode are implemented; live outage/pull/requeue evidence could not be
   captured while the Docker engine is unavailable.
 
-### Step 12 verification follow-up — incomplete
+### Step 12 verification follow-up — historical status before Step 12.1
 
 - Timeout-bounded full suite outputs:
   - `docker compose exec -T api pytest -q --durations=15 --timeout=120`:
@@ -1474,10 +1474,62 @@ each subject. The concrete evidence is these test names:
   in `/client/session` for any `ID_VERIFICATION_PASSED` case. It is now limited
   to cases whose `review_origin` is `id`; the non-review regression assertion is
   `"test_start_biometric_action_is_not_exposed_for_non_review_id_pass"`.
-- Docker image build completed, but Compose could not recreate containers:
+- At the time of this note, Compose could not recreate containers because
   Docker Desktop returned `read-only file system` while writing containerd
-  metadata, and subsequent `docker compose ps` hung. Therefore current-image
-  full-suite verification, the Step 12 migration cycle, fresh seven-service
-  health/current evidence, all requested prefork-worker smokes, and the final
-  tag remain outstanding. Do not treat Step 12 as fully verified until those
-  gates pass.
+  metadata. The current verification below supersedes that environment state.
+
+### Step 12.1 verification — current Compose gates
+
+- Commits: `70809fe` adds review regression coverage; `e97b9db` contains the
+  harmless formatting-only cleanup; `1d85857` shares the API/worker image,
+  adds log rotation and packages the mock-bank setup script, shared signing
+  vectors and OpenAPI export artifact.
+- Host quality gates: Ruff check and format check passed; mypy passed on
+  `app mock_bank`; pytest reported **558 passed, 2 skipped, 1 warning**. The
+  skipped cases are the PostgreSQL integration tests, which require the Compose
+  integration flag.
+- Compose quality gate: `docker compose exec -T -e RUN_POSTGRES_INTEGRATION=1
+  api pytest -q` reported **560 passed, 1 warning**, including both PostgreSQL
+  integration tests:
+  `test_postgres_concurrent_reviewers_create_one_decision_and_delivery` and
+  `test_postgres_same_reviewer_double_submit_is_idempotent`.
+- The seven Compose services started; API and mock bank passed health checks,
+  PostgreSQL and Redis passed their health checks, and all four Celery/API
+  services were running. The API reported migration head
+  `d3b8a19f5c42 (head)`. `scripts/migration_cycle.py` passed upgrade head,
+  check, downgrade base, upgrade head and check on its own temporary database.
+  The project database was not used for the migration cycle.
+- `scripts/setup_mock_bank.py` succeeded in the mock-bank container.
+- Step 11 real-worker smoke flows passed through the independent mock bank:
+  `happy` → `verified`; `blacklist_id_match` → `rejected` with signed summary
+  `automated_checks: false`; `consent_declined` → `cancelled`;
+  `government_not_found` → `pending_manual_review`. Each reported
+  `tipping_off_check=pass`.
+- Six review smoke flows passed:
+  `government_not_found --review approve` → `verified`;
+  `government_not_found --review reject` → `rejected`;
+  `government_not_found --review request-resubmission` → `resubmission_required`;
+  and the same three actions for `government_temporary_error`, with the same
+  respective outcomes. All six reported `client_tipping_off_check=pass`, checked
+  the post-action client response and returned 404 for a cross-bank reviewer.
+  Approve/reject cases produced a signature-verified manual decision and a
+  signed FINAL bank pull. A separate
+  `government_not_found --review approve --review-blacklist-flip` smoke passed
+  by rejecting the newly matched applicant. The `government_temporary_error`
+  resubmission smoke was rerun through the Compose service address after the
+  shared loopback address reached its configured launch-redemption rate limit.
+- Named regression tests passed in the host and Compose full suites:
+  `test_blacklist_exact_match_blocks_approval_and_signs_rejection`,
+  `test_blacklist_rescreen_name_policy_and_service_failure`,
+  `test_bank_reviewers_cannot_read_foreign_notifications_or_history`,
+  `test_review_document_content_is_case_scoped_and_has_safe_headers`,
+  `test_reviewer_queue_blinds_pii_searches_by_blind_index_and_hides_other_bank`,
+  `test_review_resubmission_is_idempotent_and_does_not_consume_retry`,
+  `test_concurrent_reviewers_exactly_one_action_wins`,
+  `test_review_rejection_is_signed_manual_and_excludes_justification`,
+  `test_client_progress_stays_generic_after_each_review_action`,
+  `test_start_biometric_action_is_not_exposed_for_non_review_id_pass`,
+  `test_e2e_consent_decline_is_delivered_and_verified_by_the_mock_bank`,
+  `test_e2e_signed_webhook_and_tenant_scoped_pull_agree`,
+  `test_bank_pull_states_have_no_payload_or_signature` and
+  `test_client_never_receives_internal_reason_codes`.
