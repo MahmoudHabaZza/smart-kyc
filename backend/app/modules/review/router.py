@@ -341,10 +341,7 @@ def _allowed_actions(task: Any, case: VerificationCase) -> list[str]:
     if task.status is not ReviewTaskStatus.OPEN or case.status.value != "pending_manual_review":
         return []
     actions = ["reject", "request_resubmission"]
-    if (
-        task.origin is ReviewOrigin.SIGNING
-        or case.blacklist_status == "clear"
-    ):
+    if task.origin is ReviewOrigin.SIGNING or case.blacklist_status == "clear":
         actions.insert(0, "approve")
     return actions
 

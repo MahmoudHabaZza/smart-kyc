@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 from typing import Any
 
 import pytest
@@ -12,14 +13,24 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.crypto import blind_index
 from app.core.disclosure import assert_no_internal_automated_terms
-from app.core.enums import AIStatus, DocumentKind, DocumentStatus, StageType, UserRole
+from app.core.enums import (
+    AIStatus,
+    DecisionOutcome,
+    DocumentKind,
+    DocumentStatus,
+    RetryStage,
+    StageType,
+    UserRole,
+)
 from app.core.errors import AppError
 from app.db.tenancy import tenant_scope
 from app.external.enums import ExternalService
 from app.external.scenario_store import set_override
+from app.modules.audit.models import AuditLog
 from app.modules.auth.security import create_access_token
 from app.modules.cases.models import (
     BlacklistStatus,
+    CaseStageAttempt,
     CaseStatus,
     Document,
     StageResult,
@@ -475,24 +486,64 @@ async def test_client_progress_stays_generic_after_each_review_action(
     assert "manual_rejection" not in rendered
 
 
+@pytest.mark.parametrize(
+    ("group", "required_action"),
+    [("id", "UPLOAD_NEW_ID_IMAGE"), ("biometric", "CAPTURE_NEW_SELFIE")],
+)
 async def test_review_resubmission_is_idempotent_and_does_not_consume_retry(
     api_client: Any,
     session_factory: async_sessionmaker[AsyncSession],
     seeded: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+    group: str,
+    required_action: str,
 ) -> None:
     case = await _review_case(session_factory, seeded["bank_a"])
+    expected = {stage: index + 1 for index, stage in enumerate(RetryStage)}
+    async with session_factory() as session:
+        with tenant_scope(seeded["bank_a"]):
+            session.add_all(
+                CaseStageAttempt(
+                    bank_id=seeded["bank_a"], case_id=case.id, stage=stage, attempts=count
+                )
+                for stage, count in expected.items()
+            )
+            await session.commit()
+
+    async def counters() -> dict[RetryStage, int]:
+        async with session_factory() as session:
+            with tenant_scope(seeded["bank_a"]):
+                rows = await session.scalars(
+                    select(CaseStageAttempt).where(CaseStageAttempt.case_id == case.id)
+                )
+                return {row.stage: row.attempts for row in rows}
+
+    assert await counters() == expected
     token = create_access_token(seeded["reviewer_a"], UserRole.BANK_REVIEWER)
     headers = {"Authorization": f"Bearer {token}"}
-    data = {"group": "id", "justification": "A clearer identity document is required."}
+    data = {"group": group, "justification": "Clearer verification evidence is required."}
+    caplog.set_level(logging.DEBUG)
+    caplog.clear()
+    capsys.readouterr()
     first = api_client.post(
         f"/review/cases/{case.id}/request-resubmission", headers=headers, json=data
     )
+    assert first.status_code == 200
+    assert first.json()["required_action"] == required_action
+    assert await counters() == expected
     second = api_client.post(
         f"/review/cases/{case.id}/request-resubmission", headers=headers, json=data
     )
-    assert first.status_code == second.status_code == 200
-    assert first.json()["required_action"] == "UPLOAD_NEW_ID_IMAGE"
+    assert second.status_code == 200
     assert second.json()["idempotent"] is True
+    assert await counters() == expected
+    captured = capsys.readouterr()
+    assert data["justification"] not in caplog.text + captured.out + captured.err
+    history = api_client.get("/review/my-decisions", headers=headers)
+    assert history.status_code == 200
+    assert len(history.json()["items"]) == 1
+    assert history.json()["items"][0]["justification"] == data["justification"]
     async with session_factory() as session:
         with tenant_scope(seeded["bank_a"]):
             task = await session.scalar(select(ReviewTask).where(ReviewTask.case_id == case.id))
@@ -504,32 +555,94 @@ async def test_review_resubmission_is_idempotent_and_does_not_consume_retry(
             assert task is not None and task.status is ReviewTaskStatus.RESOLVED
             assert task.resolution is ReviewResolution.RESUBMISSION_REQUESTED
             assert action_count == 1
+            audit_rows = list(
+                (
+                    await session.scalars(
+                        select(AuditLog).where(AuditLog.bank_id == seeded["bank_a"])
+                    )
+                ).all()
+            )
+            assert any(row.action == "review_resubmission_requested" for row in audit_rows)
+            assert all(data["justification"] not in str(row.event_metadata) for row in audit_rows)
 
 
+@pytest.mark.parametrize("action", ["approve", "reject"])
 async def test_review_rejection_is_signed_manual_and_excludes_justification(
     api_client: Any,
     session_factory: async_sessionmaker[AsyncSession],
     seeded: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+    action: str,
 ) -> None:
     case = await _review_case(session_factory, seeded["bank_a"])
+    async with session_factory() as session:
+        with tenant_scope(seeded["bank_a"]):
+            stored = await session.get(VerificationCase, case.id)
+            task = await session.scalar(select(ReviewTask).where(ReviewTask.case_id == case.id))
+            assert stored is not None and task is not None
+            stored.review_origin = ReviewOrigin.AUTOMATED.value
+            task.origin = ReviewOrigin.AUTOMATED
+            stored.blacklist_status = BlacklistStatus.MATCH.value
+            await set_override(
+                session,
+                bank_id=seeded["bank_a"],
+                case_id=case.id,
+                service=ExternalService.BLACKLIST,
+                scenario="clear",
+            )
+            await session.commit()
     reviewer_id = seeded["reviewer_a"]
     justification = "The identity evidence does not satisfy policy."
     token = create_access_token(reviewer_id, UserRole.BANK_REVIEWER)
+    headers = {"Authorization": f"Bearer {token}"}
+    caplog.set_level(logging.DEBUG)
+    caplog.clear()
+    capsys.readouterr()
     response = api_client.post(
-        f"/review/cases/{case.id}/reject",
-        headers={"Authorization": f"Bearer {token}"},
+        f"/review/cases/{case.id}/{action}",
+        headers=headers,
         json={"justification": justification},
     )
     assert response.status_code == 200, response.text
+    captured = capsys.readouterr()
+    assert justification not in caplog.text
+    assert justification not in captured.out
+    assert justification not in captured.err
+    history = api_client.get("/review/my-decisions", headers=headers)
+    assert history.status_code == 200
+    assert len(history.json()["items"]) == 1
+    assert history.json()["items"][0]["justification"] == justification
     async with session_factory() as session:
         with tenant_scope(seeded["bank_a"]):
             decision = await session.scalar(select(Decision).where(Decision.case_id == case.id))
             assert decision is not None
             assert decision.signature is not None
+            assert decision.decision is (
+                DecisionOutcome.VERIFIED if action == "approve" else DecisionOutcome.REJECTED
+            )
             assert decision.source.value == "reviewer"
             assert '"decision_source":"manual"' in str(decision.payload)
             assert justification not in str(decision.payload)
             assert str(reviewer_id) not in str(decision.payload)
+            stored = await session.get(VerificationCase, case.id)
+            task = await session.scalar(select(ReviewTask).where(ReviewTask.case_id == case.id))
+            assert stored is not None and task is not None
+            assert task.status is ReviewTaskStatus.RESOLVED
+            if action == "approve":
+                assert stored.blacklist_status == BlacklistStatus.CLEAR.value
+                assert stored.status is CaseStatus.VERIFIED
+                assert task.resolution is ReviewResolution.APPROVED
+            audit_rows = list(
+                (
+                    await session.scalars(
+                        select(AuditLog).where(AuditLog.bank_id == seeded["bank_a"])
+                    )
+                ).all()
+            )
+            audit_action = "review_case_approved" if action == "approve" else "review_case_rejected"
+            assert any(row.action == audit_action for row in audit_rows)
+            assert all(justification not in str(row.event_metadata) for row in audit_rows)
 
 
 async def test_blacklist_exact_match_blocks_approval_and_signs_rejection(
@@ -540,6 +653,9 @@ async def test_blacklist_exact_match_blocks_approval_and_signs_rejection(
     case = await _review_case(session_factory, seeded["bank_a"])
     async with session_factory() as session:
         with tenant_scope(seeded["bank_a"]):
+            stored = await session.get(VerificationCase, case.id)
+            assert stored is not None
+            stored.blacklist_status = BlacklistStatus.CLEAR.value
             await set_override(
                 session,
                 bank_id=seeded["bank_a"],
@@ -562,6 +678,7 @@ async def test_blacklist_exact_match_blocks_approval_and_signs_rejection(
             decision = await session.scalar(select(Decision).where(Decision.case_id == case.id))
             assert stored is not None and stored.blacklist_status == BlacklistStatus.MATCH.value
             assert decision is not None and decision.reason_codes == ["BLACKLIST_MATCH"]
+            assert decision.decision is DecisionOutcome.REJECTED
             assert decision.signature is not None
 
 
@@ -571,12 +688,16 @@ async def test_blacklist_exact_match_blocks_approval_and_signs_rejection(
         ("name_match", "reject", 200, BlacklistStatus.MATCH.value),
         ("name_match", "manual_review", 409, BlacklistStatus.MATCH.value),
         ("timeout", "manual_review", 503, BlacklistStatus.UNAVAILABLE.value),
+        ("error", "manual_review", 503, BlacklistStatus.UNAVAILABLE.value),
+        ("invalid_response", "manual_review", 503, BlacklistStatus.UNAVAILABLE.value),
     ],
 )
 async def test_blacklist_rescreen_name_policy_and_service_failure(
     api_client: Any,
     session_factory: async_sessionmaker[AsyncSession],
     seeded: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
     scenario: str,
     policy: str,
     expected_status: int,
@@ -585,6 +706,9 @@ async def test_blacklist_rescreen_name_policy_and_service_failure(
     case = await _review_case(session_factory, seeded["bank_a"])
     async with session_factory() as session:
         with tenant_scope(seeded["bank_a"]):
+            stored = await session.get(VerificationCase, case.id)
+            assert stored is not None
+            stored.blacklist_status = BlacklistStatus.CLEAR.value
             config = await session.scalar(
                 select(ScoringConfig).where(ScoringConfig.bank_id == seeded["bank_a"])
             )
@@ -602,16 +726,98 @@ async def test_blacklist_rescreen_name_policy_and_service_failure(
             )
             await session.commit()
     token = create_access_token(seeded["reviewer_a"], UserRole.BANK_REVIEWER)
+    justification = "The current screening outcome was reviewed."
+    caplog.set_level(logging.DEBUG)
+    caplog.clear()
+    capsys.readouterr()
+    response = api_client.post(
+        f"/review/cases/{case.id}/approve",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"justification": justification},
+    )
+    assert response.status_code == expected_status, response.text
+    captured = capsys.readouterr()
+    logs = caplog.text + captured.out + captured.err
+    assert justification not in logs
+    if expected_status == 503:
+        assert "external.invocation_error" in logs
+        assert response.json()["error"]["code"] == "REVIEW_APPROVAL_RESCREEN_FAILED"
+    elif expected_status == 409:
+        assert response.json()["error"]["code"] == "REVIEW_APPROVAL_BLACKLIST_NOT_CLEAR"
+    async with session_factory() as session:
+        with tenant_scope(seeded["bank_a"]):
+            stored = await session.get(type(case), case.id)
+            task = await session.scalar(select(ReviewTask).where(ReviewTask.case_id == case.id))
+            decision = await session.scalar(select(Decision).where(Decision.case_id == case.id))
+            actions = list(
+                (
+                    await session.scalars(
+                        select(ReviewAction).where(ReviewAction.case_id == case.id)
+                    )
+                ).all()
+            )
+            audit_rows = list(
+                (
+                    await session.scalars(
+                        select(AuditLog).where(AuditLog.bank_id == seeded["bank_a"])
+                    )
+                ).all()
+            )
+            assert all(justification not in str(row.event_metadata) for row in audit_rows)
+            assert stored is not None and stored.blacklist_status == expected_blacklist
+            if expected_status != 200:
+                assert stored.status is CaseStatus.PENDING_MANUAL_REVIEW
+                assert task is not None and task.status is ReviewTaskStatus.OPEN
+                assert decision is None
+                assert actions == []
+            else:
+                assert stored.status is CaseStatus.REJECTED
+                assert task is not None and task.resolution is ReviewResolution.REJECTED
+                assert decision is not None and decision.decision is DecisionOutcome.REJECTED
+                assert decision.signature is not None
+
+
+async def test_blacklist_rescreen_exception_refuses_approval(
+    api_client: Any,
+    session_factory: async_sessionmaker[AsyncSession],
+    seeded: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = await _review_case(session_factory, seeded["bank_a"])
+    async with session_factory() as session:
+        with tenant_scope(seeded["bank_a"]):
+            stored = await session.get(VerificationCase, case.id)
+            assert stored is not None
+            stored.blacklist_status = BlacklistStatus.CLEAR.value
+            await session.commit()
+
+    async def fail_invocation(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("Unexpected screening failure")
+
+    monkeypatch.setattr("app.modules.review.actions.invoke_external", fail_invocation)
+    token = create_access_token(seeded["reviewer_a"], UserRole.BANK_REVIEWER)
     response = api_client.post(
         f"/review/cases/{case.id}/approve",
         headers={"Authorization": f"Bearer {token}"},
         json={"justification": "The current screening outcome was reviewed."},
     )
-    assert response.status_code == expected_status, response.text
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "REVIEW_APPROVAL_RESCREEN_FAILED"
     async with session_factory() as session:
         with tenant_scope(seeded["bank_a"]):
-            stored = await session.get(type(case), case.id)
+            stored = await session.get(VerificationCase, case.id)
             task = await session.scalar(select(ReviewTask).where(ReviewTask.case_id == case.id))
-            assert stored is not None and stored.blacklist_status == expected_blacklist
-            if expected_status != 200:
-                assert task is not None and task.status is ReviewTaskStatus.OPEN
+            decision = await session.scalar(select(Decision).where(Decision.case_id == case.id))
+            action = await session.scalar(
+                select(ReviewAction).where(ReviewAction.case_id == case.id)
+            )
+            audit = await session.scalar(
+                select(AuditLog).where(
+                    AuditLog.target_id == str(case.id),
+                    AuditLog.action == "review_approval_rescreen_failed",
+                )
+            )
+            assert stored is not None and stored.status is CaseStatus.PENDING_MANUAL_REVIEW
+            assert task is not None and task.status is ReviewTaskStatus.OPEN
+            assert decision is None and action is None
+            assert audit is not None
