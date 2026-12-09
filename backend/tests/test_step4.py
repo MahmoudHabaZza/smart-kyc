@@ -365,7 +365,7 @@ async def test_client_jwt_and_platform_jwt_cannot_cross_endpoint_boundaries(
     client_token = _redeem(api_client, created["launch_token"])
 
     platform_endpoint = api_client.get("/auth/me", headers=_client_headers(client_token))
-    assert platform_endpoint.status_code == 401
+    assert platform_endpoint.status_code == 403
 
     platform_token = create_access_token(seeded["admin"], "platform_admin")
     client_endpoint = api_client.get("/client/session", headers=_client_headers(platform_token))

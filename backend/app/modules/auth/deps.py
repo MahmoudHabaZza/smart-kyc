@@ -10,7 +10,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 
-from fastapi import Depends
+from fastapi import Depends, Header
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -57,15 +57,35 @@ async def _load_active_user(session: AsyncSession, user_id: uuid.UUID) -> User:
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     session: AsyncSession = Depends(get_db_session),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
 ) -> AsyncIterator[AuthContext]:
     """Validate the bearer token, load the user, and set reviewer tenancy."""
     if credentials is None or credentials.scheme.lower() != "bearer":
+        if x_api_key:
+            raise AppError(
+                ErrorCode.FORBIDDEN,
+                "Bank API keys cannot access staff endpoints.",
+                status_code=403,
+            )
         raise AppError(
             ErrorCode.UNAUTHORIZED,
             "Authentication credentials are required.",
             status_code=401,
         )
-    payload = decode_access_token(credentials.credentials)
+    try:
+        payload = decode_access_token(credentials.credentials)
+    except AppError:
+        from app.modules.client.security import decode_client_token
+
+        try:
+            decode_client_token(credentials.credentials)
+        except AppError:
+            raise
+        raise AppError(
+            ErrorCode.FORBIDDEN,
+            "Client sessions cannot access staff endpoints.",
+            status_code=403,
+        ) from None
     user = await _load_active_user(session, payload.user_id)
 
     if user.bank_id is None:

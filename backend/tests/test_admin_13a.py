@@ -327,3 +327,127 @@ def test_wildcard_cors_is_rejected_outside_development(monkeypatch: pytest.Monke
 
     result = _import_app_in_clean_process(CORS_ALLOWED_ORIGINS='["*"]')
     assert result.returncode != 0
+
+
+def test_admin_auditor_route_role_matrix_is_generated_from_inventory(
+    api_client: TestClient,
+    seeded: dict[str, Any],
+    bank_api_keys: dict[str, str],
+) -> None:
+    """Every admin/auditor route rejects anonymous and disallowed principals."""
+    from app.main import app
+
+    admin = auth(seeded["admin"], UserRole.PLATFORM_ADMIN)
+    auditor = auth(seeded["auditor"], UserRole.AUDITOR)
+    reviewer = auth(seeded["reviewer_a"], UserRole.BANK_REVIEWER)
+    bank_id = str(seeded["bank_a"])
+    launch = api_client.post(
+        "/bank/sessions",
+        headers={"X-API-Key": bank_api_keys["a"]},
+        json={
+            "client_reference": f"role-matrix-{uuid.uuid4().hex}",
+            "return_url": "https://bank-a.example/return",
+        },
+    )
+    assert launch.status_code == 200
+    client_token = api_client.post(
+        "/client/session/redeem", json={"launch_token": launch.json()["launch_token"]}
+    ).json()["access_token"]
+
+    paths: list[tuple[str, str]] = []
+    for path, operations in app.openapi()["paths"].items():
+        if path == "/auth/me" or path.startswith("/admin") or path.startswith("/audit"):
+            for method in operations:
+                paths.append((method.upper(), path))
+    paths.sort()
+    assert len(paths) >= 25
+
+    config = api_client.get(f"/admin/banks/{bank_id}/config", headers=admin).json()
+    bodies: dict[str, dict[str, Any]] = {
+        "POST /admin/banks": {
+            "name": f"Matrix Bank {uuid.uuid4().hex[:8]}",
+            "code": f"M{uuid.uuid4().hex[:8]}",
+            "allowed_redirect_urls": ["https://bank-a.example/return"],
+            "default_language": "en",
+        },
+        "POST /admin/banks/{bank_id}/keys": {"label": "matrix"},
+        "POST /admin/users": {
+            "email": f"matrix-{uuid.uuid4().hex[:8]}@example.invalid",
+            "full_name": "Matrix Reviewer",
+            "password": "Matrix-Test-Password-2026!",
+            "role": "bank_reviewer",
+            "bank_id": bank_id,
+        },
+        "PUT /admin/banks/{bank_id}/config": config,
+        "POST /admin/mock/gov-records": {
+            "national_id": "88000000000001",
+            "full_name": "FAKE MATRIX PERSON",
+            "date_of_birth": "1990-01-01",
+            "gender": "female",
+        },
+        "POST /admin/mock/blacklist-entries": {
+            "national_id": "88000000000002",
+            "full_name": "FAKE MATRIX ENTRY",
+            "list_type": "sanctions",
+        },
+    }
+    bodies["PATCH /admin/banks/{bank_id}"] = {"default_language": "en"}
+    bodies["PUT /admin/users/{user_id}/password"] = {"password": "Matrix-Reset-Password-2026!"}
+
+    def concrete(path: str) -> str:
+        return (
+            path.replace("{bank_id}", bank_id)
+            .replace("{user_id}", str(uuid.uuid4()))
+            .replace("{key_id}", str(uuid.uuid4()))
+            .replace("{row_id}", str(uuid.uuid4()))
+        )
+
+    matrix_rows: list[dict[str, str]] = []
+    for method, template in paths:
+        path = concrete(template)
+        key = f"{method} {template}"
+        body = bodies.get(key)
+        request_kwargs = {"json": body} if body is not None else {}
+        anonymous = api_client.request(method, path, **request_kwargs)
+        assert anonymous.status_code == 401, (
+            f"anonymous {method} {template}: {anonymous.status_code}"
+        )
+
+        if template == "/auth/me":
+            allowed = {"admin", "auditor", "reviewer"}
+        elif template.startswith("/audit") or template == "/admin/stats":
+            allowed = {"admin", "auditor"}
+        else:
+            allowed = {"admin"}
+        matrix_rows.append(
+            {
+                "endpoint": f"{method} {template}",
+                "allowed": ",".join(sorted(allowed)),
+                "denied": ",".join(
+                    [
+                        "anonymous",
+                        *sorted(
+                            {"client", "bank_api_key", "reviewer", "auditor", "admin"} - allowed
+                        ),
+                    ]
+                ),
+            }
+        )
+        credentials = {
+            "client": {"Authorization": f"Bearer {client_token}"},
+            "bank_api_key": {"X-API-Key": bank_api_keys["a"]},
+            "reviewer": reviewer,
+            "auditor": auditor,
+            "admin": admin,
+        }
+        for role, headers in credentials.items():
+            response = api_client.request(method, path, headers=headers, **request_kwargs)
+            if role in allowed:
+                assert response.status_code not in {401, 403}, (
+                    f"allowed {role} {method} {template}: {response.status_code}"
+                )
+            else:
+                assert response.status_code == 403, (
+                    f"denied {role} {method} {template}: {response.status_code}"
+                )
+    print(json.dumps({"admin_auditor_role_matrix": matrix_rows}, sort_keys=True))
