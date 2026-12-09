@@ -11,7 +11,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.core.config import get_settings
-from app.core.enums import AIStatus, AuditActorType, DecisionOutcome, StageType
+from app.core.enums import (
+    AIStatus,
+    AuditActorType,
+    DecisionOutcome,
+    DocumentKind,
+    DocumentStatus,
+    StageType,
+)
 from app.core.errors import AppError, ErrorCode
 from app.db.tenancy import tenant_scope
 from app.db.transaction import queue_after_commit
@@ -24,6 +31,7 @@ from app.modules.audit.service import record
 from app.modules.cases.models import (
     BlacklistStatus,
     CaseStatus,
+    Document,
     ResubmissionGroup,
     StageResult,
     VerificationCase,
@@ -268,12 +276,37 @@ async def _perform_review_action(
                 reason_code = ""
                 await _manual_stage_result(session, case, origin=origin, reviewer_id=reviewer_id)
                 if origin is ReviewOrigin.ID:
-                    await transition_case_status(
-                        session,
-                        case.id,
-                        CaseStatus.ID_VERIFICATION_PASSED,
-                        reviewer_override=True,
+                    active_portrait = await session.scalar(
+                        select(Document.id)
+                        .where(
+                            Document.case_id == case.id,
+                            Document.kind == DocumentKind.ID_PORTRAIT,
+                            Document.status == DocumentStatus.ACTIVE,
+                        )
+                        .limit(1)
                     )
+                    if active_portrait is None:
+                        await transition_case_status(
+                            session,
+                            case.id,
+                            CaseStatus.ID_VERIFICATION_IN_PROGRESS,
+                            reviewer_override=True,
+                        )
+                        from app.modules.client.document_upload import dispatch_id_verification
+
+                        queue_after_commit(
+                            session,
+                            lambda: dispatch_id_verification(
+                                bank_id, case.id, StageType.PORTRAIT_EXTRACTION.value
+                            ),
+                        )
+                    else:
+                        await transition_case_status(
+                            session,
+                            case.id,
+                            CaseStatus.ID_VERIFICATION_PASSED,
+                            reviewer_override=True,
+                        )
                     session_row.expires_at = datetime.now(UTC) + timedelta(
                         seconds=get_settings().review_session_extension_seconds
                     )
@@ -414,6 +447,8 @@ async def _perform_review_action(
 def _generic_required_action(case: VerificationCase) -> str:
     if case.status is CaseStatus.ID_VERIFICATION_PASSED:
         return "START_BIOMETRIC"
+    if case.status is CaseStatus.ID_VERIFICATION_IN_PROGRESS:
+        return "WAIT"
     if case.status is CaseStatus.RESUBMISSION_REQUIRED:
         return "UPLOAD_NEW_ID_IMAGE" if case.resubmission_group == "id" else "CAPTURE_NEW_SELFIE"
     return "NONE"

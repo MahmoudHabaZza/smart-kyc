@@ -1480,6 +1480,18 @@ each subject. The concrete evidence is these test names:
 
 ### Step 12.1 verification — current Compose gates
 
+#### Step 12.2 correction (2026-12-09)
+
+The three specifically requested review-origin smokes were **not run** in the
+Step 12.1 verification above; the government-origin cases listed there do not
+cover them. At the start of Step 12.2, the requested `forgery_suspected`
+ID-origin approval smoke was attempted and exposed a continuation defect:
+review approval advanced to biometrics without first extracting an ID portrait.
+The fix queues portrait extraction on approval when no active portrait exists.
+The requested three live smokes (ID-origin forgery approval, biometric-origin
+liveness rejection, and ambiguous face-match resubmission) remain pending until
+their post-fix Compose runs are recorded below. No pass is claimed here.
+
 - Commits: `70809fe` adds review regression coverage; `e97b9db` contains the
   harmless formatting-only cleanup; `1d85857` shares the API/worker image,
   adds log rotation and packages the mock-bank setup script, shared signing

@@ -116,6 +116,7 @@ def assert_valid_case_transition(
 ) -> None:
     """Raise a domain error when ``current -> target`` is not permitted."""
     reviewer_targets = {
+        CaseStatus.ID_VERIFICATION_IN_PROGRESS,
         CaseStatus.ID_VERIFICATION_PASSED,
         CaseStatus.BIOMETRIC_VERIFICATION_PASSED,
         CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS,

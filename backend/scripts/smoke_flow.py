@@ -608,6 +608,42 @@ async def _run(
                 client_responses=client_responses,
                 timeout_seconds=120.0,
             )
+            if review_smoke:
+                # Exhaust retryable ID failures through the public client flow
+                # so the live review smoke reaches a real ID-origin review task.
+                for _ in range(get_settings().max_stage_attempts):
+                    if id_progress.get("case_status") != CaseStatus.RESUBMISSION_REQUIRED.value:
+                        break
+                    await _request_json(
+                        client,
+                        "POST",
+                        "/client/id-document",
+                        files={"file": ("id-resubmission.png", image, "image/png")},
+                        headers=client_headers,
+                        client_responses=client_responses,
+                    )
+                    id_progress = await _poll(
+                        client,
+                        token,
+                        "ID resubmission to enter its worker stage",
+                        lambda body: (
+                            body.get("case_status") != CaseStatus.RESUBMISSION_REQUIRED.value
+                        ),
+                        client_responses=client_responses,
+                        timeout_seconds=120.0,
+                    )
+                    if (
+                        id_progress.get("case_status")
+                        == CaseStatus.ID_VERIFICATION_IN_PROGRESS.value
+                    ):
+                        id_progress = await _poll(
+                            client,
+                            token,
+                            "ID resubmission stage to finish",
+                            lambda body: body.get("case_status") in _STOP_STATUSES,
+                            client_responses=client_responses,
+                            timeout_seconds=120.0,
+                        )
             final = id_progress
             if id_progress.get("case_status") == CaseStatus.ID_VERIFICATION_PASSED.value:
                 await _request_json(
@@ -854,6 +890,20 @@ async def _run_review(
         client_headers = {"Authorization": f"Bearer {client_token}"}
         review_client_responses: list[Any] = []
         if action == "approve" and detail["task"]["origin"] == "id" and not review_blacklist_flip:
+            if result.get("status") == CaseStatus.ID_VERIFICATION_IN_PROGRESS.value:
+                final_progress = await _poll(
+                    client,
+                    client_token,
+                    "reviewed ID case to finish portrait extraction",
+                    lambda body: (
+                        body.get("case_status")
+                        in {CaseStatus.ID_VERIFICATION_PASSED.value, *(_STOP_STATUSES)}
+                    ),
+                    client_responses=review_client_responses,
+                    timeout_seconds=120.0,
+                )
+                if final_progress.get("case_status") != CaseStatus.ID_VERIFICATION_PASSED.value:
+                    raise RuntimeError("Reviewed ID case did not produce an active portrait.")
             # Re-enable a clean biometric mock after the targeted ID-forgery scenario.
             await _set_ai_scenario(bank_id, case_id, "happy")
             await _request_json(
@@ -894,6 +944,22 @@ async def _run_review(
             leaked = internal_terms_in_payload(response_payload)
             if leaked:
                 raise RuntimeError(f"Client response leaked review internals: {leaked}")
+            rendered = json.dumps(response_payload, sort_keys=True).lower()
+            if any(
+                term in rendered
+                for term in ("review_reason_codes", "test_review", "manual_rejection")
+            ):
+                raise RuntimeError("Client response exposed review-only reason information.")
+        expected_action = (
+            "CAPTURE_NEW_SELFIE"
+            if detail["task"]["origin"] == "biometric"
+            else "UPLOAD_NEW_ID_IMAGE"
+        )
+        if (
+            action == "request-resubmission"
+            and final_progress.get("required_action") != expected_action
+        ):
+            raise RuntimeError("Client did not receive the generic resubmission action.")
 
     cross_bank_id, _ = await _provision_bank("cross-bank-review", via_mock_bank=False)
     cross_email = f"reviewer-{uuid.uuid4().hex[:12]}@smoke.invalid"
@@ -960,6 +1026,7 @@ async def _run_review(
         "origin": detail["task"]["origin"],
         "action_result": result,
         "client_progress": _progress_subset(final_progress),
+        "client_required_action": final_progress.get("required_action"),
         "client_tipping_off_check": "pass",
         "client_responses_checked_after_action": len(review_client_responses),
         "mock_bank_decision": mock_decision,

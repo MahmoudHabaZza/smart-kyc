@@ -116,13 +116,15 @@ backend/
 The security keys have **no defaults in application code**. Copy the example
 environment file and replace the placeholder values before starting the stack:
 
-```bash
+```powershell
 cd backend
-cp .env.example .env        # set real secrets (at least outside development)
+if (-not (Test-Path -LiteralPath .env)) { Copy-Item .env.example .env }
+# Set local secrets in .env before startup; use real secrets outside development.
 docker compose up -d --build
-curl http://localhost:8000/health
-docker compose logs -f api worker ai_worker beat mock_bank
-docker compose down         # never add -v: it erases dev data
+docker compose exec -T mock_bank python -m scripts.setup_mock_bank
+curl.exe -fsS http://localhost:8000/health
+docker compose ps
+docker compose down         # optional; preserves volumes, never add -v
 ```
 
 `docker compose` fails fast with a clear message if any required key is

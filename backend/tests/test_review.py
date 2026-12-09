@@ -388,8 +388,14 @@ async def test_review_id_approval_resumes_at_generic_biometric_action(
     api_client: Any,
     session_factory: async_sessionmaker[AsyncSession],
     seeded: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     case = await _review_case(session_factory, seeded["bank_a"])
+    dispatched: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(
+        "app.modules.client.document_upload.dispatch_id_verification",
+        lambda *args: dispatched.append(args),
+    )
     token = create_access_token(seeded["reviewer_a"], UserRole.BANK_REVIEWER)
     response = api_client.post(
         f"/review/cases/{case.id}/approve",
@@ -397,8 +403,9 @@ async def test_review_id_approval_resumes_at_generic_biometric_action(
         json={"justification": "Reviewed source document and confirmed identity."},
     )
     assert response.status_code == 200, response.text
-    assert response.json()["status"] == CaseStatus.ID_VERIFICATION_PASSED.value
-    assert response.json()["required_action"] == "START_BIOMETRIC"
+    assert response.json()["status"] == CaseStatus.ID_VERIFICATION_IN_PROGRESS.value
+    assert response.json()["required_action"] == "WAIT"
+    assert dispatched == [(seeded["bank_a"], case.id, StageType.PORTRAIT_EXTRACTION.value)]
     assert "review" not in response.text.lower()
 
 
@@ -435,7 +442,7 @@ async def test_start_biometric_action_is_not_exposed_for_non_review_id_pass(
         (
             "approve",
             {"justification": "Reviewed the submitted identity evidence."},
-            "START_BIOMETRIC",
+            "WAIT",
             "NONE",
         ),
         (
