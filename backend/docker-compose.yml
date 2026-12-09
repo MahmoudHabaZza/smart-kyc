@@ -1,7 +1,14 @@
 name: smart-ekyc
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   postgres:
+    logging: *default-logging
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-kyc}
@@ -19,6 +26,7 @@ services:
       start_period: 5s
 
   redis:
+    logging: *default-logging
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes"]
     ports:
@@ -32,6 +40,8 @@ services:
       retries: 12
 
   api:
+    logging: *default-logging
+    image: smart-ekyc-app:step-12
     build:
       context: .
       target: dev
@@ -147,9 +157,8 @@ services:
     restart: unless-stopped
 
   worker:
-    build:
-      context: .
-      target: dev
+    logging: *default-logging
+    image: smart-ekyc-app:step-12
     command: celery -A app.workers.celery:celery_app worker --loglevel=INFO --queues=default --concurrency=2
     env_file:
       - path: .env
@@ -167,9 +176,8 @@ services:
     restart: unless-stopped
 
   ai_worker:
-    build:
-      context: .
-      target: dev
+    logging: *default-logging
+    image: smart-ekyc-app:step-12
     command: celery -A app.workers.celery:celery_app worker --loglevel=INFO --queues=ai --concurrency=${AI_WORKER_CONCURRENCY:-2}
     env_file:
       - path: .env
@@ -187,9 +195,8 @@ services:
     restart: unless-stopped
 
   beat:
-    build:
-      context: .
-      target: dev
+    logging: *default-logging
+    image: smart-ekyc-app:step-12
     command: celery -A app.workers.celery:celery_app beat --loglevel=INFO
     env_file:
       - path: .env
@@ -205,9 +212,10 @@ services:
     restart: unless-stopped
 
   mock_bank:
+    logging: *default-logging
     build:
       context: .
-      target: dev
+      target: mock_bank
     command: >-
       sh -c "python -m scripts.setup_mock_bank && exec uvicorn mock_bank.app:app --host 0.0.0.0 --port 9000 --no-access-log"
     environment:

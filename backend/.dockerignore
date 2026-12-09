@@ -1,5 +1,6 @@
 .git
 .gitignore
+.idea
 .env
 .venv
 venv
@@ -11,3 +12,5 @@ __pycache__
 .coverage
 htmlcov
 *.log
+*.bundle
+storage_data
