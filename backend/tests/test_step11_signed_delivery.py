@@ -771,8 +771,12 @@ async def test_exhausted_transient_delivery_becomes_requeueable_permanent_failur
             )
             await session.commit()
     target = CallbackTarget(
-        host="bank-a.example", port=443, pinned_ip="93.184.216.34", scheme="https",
-        send_url="https://93.184.216.34/callback", host_header="bank-a.example",
+        host="bank-a.example",
+        port=443,
+        pinned_ip="93.184.216.34",
+        scheme="https",
+        send_url="https://93.184.216.34/callback",
+        host_header="bank-a.example",
     )
 
     async def fake_post(_self: httpx.AsyncClient, url: str, **_kwargs: Any) -> httpx.Response:
