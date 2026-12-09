@@ -1605,3 +1605,20 @@ matrices, CORS checks, structured-log PII test, dependency audit, load-check
 script, backup/restore proof, rate-limit/key-rotation operations documentation,
 complete README endpoint/role/troubleshooting documentation, and a fresh
 migration cycle were not completed. No annotated Step 13 tag was created.
+
+## Step 13A verification addendum - 2026-12-09
+
+This addendum supersedes the earlier Step 13 partial verification above for the 13A work delivered in this worktree. Verification was run against Compose build 3 of 3 (the final build in this part), except where an earlier build is stated.
+
+- Host quality gates on the final source: Ruff passed; format check reported 216 files already formatted; mypy passed for 142 source files; pytest reported 569 passed and 2 skipped. The skips are PostgreSQL integration tests, which were enabled in Compose.
+- Compose build 3 started seven services. `docker compose ps` showed API, mock bank, PostgreSQL and Redis healthy, with worker, AI worker and beat running; API Alembic reported `a13f0c9b7e21 (head)`. Compose pytest with `RUN_POSTGRES_INTEGRATION=1` reported 571 passed and 1 deprecation warning.
+- The fresh-database migration cycle passed through `a13f0c9b7e21`, ran `alembic check` with no operations detected, downgraded to base, upgraded again, and dropped only its temporary database.
+- Build 1's ID-origin approval smoke timed out at automated checks and returned to manual review. Diagnosis: the approved forgery stage score of 1.0 was interpreted as suspicion. Build 2 corrected that component interpretation; the smoke then exposed the requirement that the final signed decision carry `decision_source=manual`. Build 3 preserves the reviewer on a verified result. Against build 3, `happy --ai-scenario forgery_suspicious --review approve` passed: origin `id`, status `verified`, current step `completed`, signed `decision_source=manual`, 7 post-action client responses checked for tipping-off, and cross-bank status 404.
+- Against build 3, Step 11 smokes passed: `happy` -> verified; `blacklist_id_match` -> rejected with signed `automated_checks: false`; `consent_declined` -> cancelled; `government_not_found` -> `pending_manual_review`. Mock-bank setup reported success.
+- The live HTTP demo passed: admin login, bank creation, one-time API-key creation, reviewer creation, config update to version 2, fake mock record creation, and platform stats read. Key/password/token values were not recorded here or printed.
+- Dependency audit against the host lockfile found 76 advisories affecting Pillow 11.3.0; no dependency update was made because the project pins Pillow below 12 and upgrading safely needs compatibility work.
+- The active demo database contains fake test records created by the live smoke/demo flows. No volumes were removed.
+
+### Remaining 13A gaps
+
+The full admin/auditor endpoint-by-role matrix and the structured-log PII capture over a complete client flow were not implemented or run. The dependency audit has the Pillow findings above. The rate-limit table and grouped route inventory were added to `docs/operations.md`; the endpoint audience overview was added to README and OpenAPI was regenerated. These remaining gaps mean the `step-13a-admin-config` tag was not created.

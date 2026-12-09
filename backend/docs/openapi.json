@@ -303,6 +303,55 @@
         "title": "BiometricStartResponse",
         "type": "object"
       },
+      "BlacklistInput": {
+        "properties": {
+          "full_name": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Full Name"
+          },
+          "list_type": {
+            "title": "List Type",
+            "type": "string"
+          },
+          "national_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "National Id"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          }
+        },
+        "required": [
+          "list_type"
+        ],
+        "title": "BlacklistInput",
+        "type": "object"
+      },
       "Body_id_document_client_id_document_post": {
         "properties": {
           "file": {
@@ -412,6 +461,72 @@
         ],
         "title": "ComponentStatus",
         "type": "string"
+      },
+      "ConfigUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "approval_threshold": {
+            "title": "Approval Threshold",
+            "type": "number"
+          },
+          "biometric_thresholds": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Biometric Thresholds",
+            "type": "object"
+          },
+          "component_floors": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Component Floors",
+            "type": "object"
+          },
+          "external_thresholds": {
+            "additionalProperties": true,
+            "title": "External Thresholds",
+            "type": "object"
+          },
+          "id_thresholds": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Id Thresholds",
+            "type": "object"
+          },
+          "risk_indicator_actions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Risk Indicator Actions",
+            "type": "object"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          },
+          "weights": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Weights",
+            "type": "object"
+          }
+        },
+        "required": [
+          "version",
+          "weights",
+          "approval_threshold",
+          "component_floors",
+          "risk_indicator_actions",
+          "id_thresholds",
+          "biometric_thresholds",
+          "external_thresholds"
+        ],
+        "title": "ConfigUpdate",
+        "type": "object"
       },
       "ConsentNotice": {
         "description": "A localised, versioned notice with a verifiable content hash.",
@@ -688,6 +803,54 @@
           "session_id"
         ],
         "title": "DecisionPullResponse",
+        "type": "object"
+      },
+      "GovInput": {
+        "properties": {
+          "date_of_birth": {
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Date Of Birth",
+            "type": "string"
+          },
+          "full_name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Full Name",
+            "type": "string"
+          },
+          "gender": {
+            "maxLength": 16,
+            "minLength": 1,
+            "title": "Gender",
+            "type": "string"
+          },
+          "national_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "National Id",
+            "type": "string"
+          },
+          "registered_address": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registered Address"
+          }
+        },
+        "required": [
+          "national_id",
+          "full_name",
+          "date_of_birth",
+          "gender"
+        ],
+        "title": "GovInput",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -1747,6 +1910,108 @@
         ]
       }
     },
+    "/admin/banks/{bank_id}/config": {
+      "get": {
+        "operationId": "get_config_admin_banks__bank_id__config_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bank_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Bank Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Config",
+        "tags": [
+          "admin",
+          "admin-config"
+        ]
+      },
+      "put": {
+        "operationId": "put_config_admin_banks__bank_id__config_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bank_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Bank Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfigUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Put Config",
+        "tags": [
+          "admin",
+          "admin-config"
+        ]
+      }
+    },
     "/admin/banks/{bank_id}/keys": {
       "get": {
         "operationId": "key_list_admin_banks__bank_id__keys_get",
@@ -1939,6 +2204,336 @@
         ]
       }
     },
+    "/admin/mock/blacklist-entries": {
+      "get": {
+        "operationId": "bl_list_admin_mock_blacklist_entries_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Bl List",
+        "tags": [
+          "admin",
+          "admin-mock"
+        ]
+      },
+      "post": {
+        "operationId": "bl_create_admin_mock_blacklist_entries_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BlacklistInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Bl Create",
+        "tags": [
+          "admin",
+          "admin-mock"
+        ]
+      }
+    },
+    "/admin/mock/blacklist-entries/{row_id}": {
+      "delete": {
+        "operationId": "bl_delete_admin_mock_blacklist_entries__row_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "row_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Row Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Bl Delete",
+        "tags": [
+          "admin",
+          "admin-mock"
+        ]
+      },
+      "put": {
+        "operationId": "bl_update_admin_mock_blacklist_entries__row_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "row_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Row Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BlacklistInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Bl Update",
+        "tags": [
+          "admin",
+          "admin-mock"
+        ]
+      }
+    },
+    "/admin/mock/gov-records": {
+      "get": {
+        "operationId": "gov_list_admin_mock_gov_records_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Gov List",
+        "tags": [
+          "admin",
+          "admin-mock"
+        ]
+      },
+      "post": {
+        "operationId": "gov_create_admin_mock_gov_records_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GovInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Gov Create",
+        "tags": [
+          "admin",
+          "admin-mock"
+        ]
+      }
+    },
+    "/admin/mock/gov-records/{row_id}": {
+      "delete": {
+        "operationId": "gov_delete_admin_mock_gov_records__row_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "row_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Row Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Gov Delete",
+        "tags": [
+          "admin",
+          "admin-mock"
+        ]
+      },
+      "put": {
+        "operationId": "gov_update_admin_mock_gov_records__row_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "row_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Row Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GovInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Gov Update",
+        "tags": [
+          "admin",
+          "admin-mock"
+        ]
+      }
+    },
     "/admin/signing-keys": {
       "get": {
         "operationId": "signing_keys_admin_signing_keys_get",
@@ -1960,6 +2555,98 @@
         "summary": "Signing Keys",
         "tags": [
           "admin"
+        ]
+      }
+    },
+    "/admin/stats": {
+      "get": {
+        "operationId": "stats_admin_stats_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "bank_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Bank Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Stats Admin Stats Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Stats",
+        "tags": [
+          "admin",
+          "admin-stats"
         ]
       }
     },

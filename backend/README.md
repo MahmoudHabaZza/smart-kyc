@@ -321,9 +321,9 @@ are stored as Argon2id hashes; refresh tokens are deliberately deferred.
 
 | Role | Permissions today | Future steps |
 | --- | --- | --- |
-| `platform_admin` | `/auth/me`, all `/audit/*` reads and verification, user management services | Bank provisioning, scoring configuration, all admin APIs |
+| `platform_admin` | `/auth/me`, bank/key/user administration, scoring configuration, mock demo data, stats and all `/audit/*` reads | Platform-wide; mock mutations are environment guarded |
 | `bank_reviewer` | `/auth/me`, tenant context from their bank | Tenant-scoped case review and manual decisions (Steps 11–12) |
-| `auditor` | `/auth/me`, all `/audit/*` reads and verification (read-only) | Read-only case evidence exports |
+| `auditor` | `/auth/me`, `/audit/*` reads/export and `GET /admin/stats` (read-only) | Platform-wide aggregates and audit events |
 
 Reviewers receive `403 FORBIDDEN` on both audit endpoints.
 
@@ -913,3 +913,22 @@ pending cases with `python -m app.modules.review.cli backfill`.
    mock bank receiver.
 12. Manual review, reviewer actions, notifications and history.
 13. Admin/auditor APIs, seed script, retention job and final docs.
+
+## Part 13A endpoint overview
+
+| Audience | Route families | Access |
+| --- | --- | --- |
+| Public | `GET /health`, `POST /auth/login`, `GET /.well-known/ekyc-keys`, `GET /client/consent-notice` | Public, read-only/status or login |
+| Client | `/client/*` (except the public consent notice) | One-time launch token for redemption, then client JWT |
+| Bank | `/bank/*`, `/decisions/*` | Bank API key; bank-scoped data |
+| Reviewer | `/review/*` | Platform JWT with `bank_reviewer`; tenant scoped |
+| Admin | `/admin/banks*`, `/admin/users*`, `/admin/keys*`, `/admin/mock*`, `/admin/signing-keys` | Platform JWT with `platform_admin` |
+| Auditor | `/audit/*`, `GET /admin/stats` | Platform JWT with `auditor`; read-only |
+
+Scoring configuration is `GET/PUT /admin/banks/{bank_id}/config`; updates use the
+returned `version` and stale writes return `409 CONFLICT`. Configuration edits
+apply to new evaluations; each persisted score evaluation retains its original
+weights and threshold snapshot. Mock reference tables are fake demo fixtures
+only. Never enter real identity or screening data. Mock mutations are refused
+in staging and production unless `ALLOW_MOCK_DATA_IN_NONDEV=true` is explicitly
+set.
