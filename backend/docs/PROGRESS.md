@@ -1622,3 +1622,41 @@ This addendum supersedes the earlier Step 13 partial verification above for the 
 ### Remaining 13A gaps
 
 The full admin/auditor endpoint-by-role matrix and the structured-log PII capture over a complete client flow were not implemented or run. The dependency audit has the Pillow findings above. The rate-limit table and grouped route inventory were added to `docs/operations.md`; the endpoint audience overview was added to README and OpenAPI was regenerated. These remaining gaps mean the `step-13a-admin-config` tag was not created.
+
+## Step 13B final verification addendum - 2026-12-09
+
+This addendum records the Part 13B work and supersedes earlier Step 13 statements that these gates were not implemented. No Step 13B work remains in progress after this report.
+
+### Changes and build evidence
+
+- Build 1 was run after the complete initial code batch. The retention CLI dry-run worked, but its real run exposed a fresh-process SQLAlchemy metadata bug (`NoReferencedTableError` for the `banks` foreign key during audit insertion). I imported the shared `app.db.models` registry from the retention service, reran Ruff, format, mypy and 31 focused tests, then used build 2 to include that fix. Build 2's seven Compose services all started; API, mock bank, PostgreSQL and Redis were healthy and the workers/beat were running. API Alembic current: `b14f22c9d730 (head)`. Compose tests after build 2: **575 passed, 1 warning**, including PostgreSQL integration tests. Total Part 13B compose builds used: **2 of 3**.
+- Fresh PostgreSQL migration cycle passed through `b14f22c9d730`: upgrade head, `alembic check` (no operations), downgrade base, upgrade head, `alembic check` (no operations), drop only the temporary migration database. The project database was not used for the cycle.
+- Final host quality gates: Ruff passed, format check reported 223 files already formatted, mypy passed (145 source files), and pytest reported **573 passed, 2 skipped**. The two skips are PostgreSQL-only integration tests; Compose ran them and reported 575 passed.
+
+### Live regression smokes against build 2
+
+- Step 11: `happy` -> verified, signed; `blacklist_id_match` -> rejected, signed summary `automated_checks=false`; `consent_declined` -> cancelled; `government_not_found` -> pending manual review. Tipping-off assertion passed in all four.
+- Review: `government_not_found` approve -> verified/manual signed decision; reject -> rejected/manual signed `MANUAL_REJECTION`; request-resubmission -> `resubmission_required` with generic `UPLOAD_NEW_ID_IMAGE`. API reported origin `automated` for these government-not-found cases.
+- ID origin: `happy --ai-scenario forgery_suspicious --review approve` -> origin `id`, action response `id_verification_in_progress`, final verified, signed `decision_source=manual`; six client responses checked for tipping-off after the action and biometric steps.
+- Biometric origin: liveness-suspicious reject -> rejected, signed manual `MANUAL_REJECTION`; ambiguous face resubmission -> `resubmission_required` and only generic `CAPTURE_NEW_SELFIE` to the client.
+- Blacklist flip on a pending government-not-found case -> reviewer approval was safely converted to signed rejection with `BLACKLIST_MATCH`. Each review smoke checked tipping-off and cross-bank case access returned 404.
+- Mock-bank setup succeeded. README quick start commands were run: mock-bank setup, health request, `docker compose ps`, plain `docker compose down`, then `docker compose up -d`; all succeeded and named volumes were preserved.
+
+### Privacy, backup and load evidence
+
+- Retention CLI dry-run and real run on an expired fake terminal case each reported 1 case erased, 1 blind index dropped and 1 document deleted. Follow-up checked one `retention_erased` audit event, one tombstoned case, a deleted document row and the backing storage file absent. The host retention tests also passed for dry-run/no changes, terminal-only scope, idempotency, audit immutability, signed-decision preservation and bank pull after erasure.
+- Backup wrote a PostgreSQL logical dump and encrypted-storage archive to D:. Restore created a temporary database, matched counts (80 banks, 44 cases, 35 decisions, 3,547 audit logs), verified the restored chain (`audit_chain_valid=true`, 3,547 entries) and dropped only its temporary database. Measured restore duration: 4.75 seconds. The four-hour RTO is a target, not a production guarantee.
+- Load check ran once with N=10 and mock AI. Total 35.624 seconds; p50 35.533; p95 35.618; failures 10; all three Celery queue lengths were 0 before and after. The under-60-second target did not pass. The script did not retain child failure details, so the cause is unconfirmed. This is not a real-model performance measurement.
+- Named storage files and backup dumps are ignored by `.gitignore`/`.dockerignore`; the exercised backup directory was outside the repository on D:.
+
+### Remaining findings and gates
+
+- Host dependency audit after upgrading Pillow to 12.3.0 found 42 Pillow advisories. The audit identifies Pillow 13.0.0 as the fix for all 42; the requested update was limited to latest 12.x, so findings remain. No unrelated dependency was upgraded. Image-hardening and mock-provider image tests passed on Pillow 12.3.0 (182 passed, 1 warning).
+- The admin HTTP demo was not rerun after build 2: the API runtime exposes no admin/bootstrap credential variable, and no admin password was available in the task context. I did not reset an account outside the admin API or print a credential.
+- No annotated Step 13 tags were created because the load target failed, Pillow advisories remain, and the admin HTTP demo was not run.
+- During the first live retention fixture setup, verbose SQL echo printed generated synthetic fixture identifiers and an opaque storage key. It printed no `.env`, password, token, signing material or API key. Subsequent operational commands disabled SQL echo and emitted only aggregate evidence.
+- The generated route inventory test passed and printed the six groups (public, client, bank, reviewer, admin, auditor). The 28-endpoint admin/auditor matrix ran every listed endpoint against anonymous, client, bank-key, reviewer, auditor and admin principals. Named coverage includes `test_admin_auditor_route_role_matrix_is_generated_from_inventory`, `test_routes_have_auth_or_explicit_public_allowlist`, `test_security_headers_and_authenticated_cache_policy` and `test_wildcard_cors_is_rejected_outside_development`.
+- Full-flow structured-log privacy coverage passed as `test_complete_client_flow_logs_do_not_contain_pii_or_secrets`; it covers session through delivered decision, checks identity/credential/storage patterns, and includes a synthetic leak negative control.
+- Pillow image compatibility on 12.3.0: **182 passed, 1 warning** across image magic-byte validation, bomb limits, EXIF removal, animation rejection, JPEG re-encoding, dimension limits and mock-provider image generation.
+
+- Remaining Pillow advisories from the host lockfile audit (package/version: `Pillow 12.3.0`; fixed release reported by the audit: `13.0.0`, which is outside the requested 12.x range): `PYSEC-2026-4327`, `PYSEC-2026-4328`, `PYSEC-2026-4326`, `PYSEC-2026-4339`, `PYSEC-2026-4340`, `PYSEC-2026-4343`, `PYSEC-2026-4334`, `PYSEC-2026-4337`, `PYSEC-2026-4341`, `PYSEC-2026-4330`, `PYSEC-2026-4338`, `PYSEC-2026-4335`, `PYSEC-2026-4336`, `PYSEC-2026-4331`, `PYSEC-2026-4332`, `PYSEC-2026-4329`, `PYSEC-2026-4333`, `PYSEC-2026-4342`, `PYSEC-2026-4363`, `CVE-2026-112895`, `CVE-2026-112400`, `CVE-2026-112897`, `CVE-2026-112395`, `CVE-2026-112404`, `CVE-2026-112899`, `CVE-2026-112900`, `CVE-2026-112893`, `CVE-2026-112891`, `CVE-2026-112390`, `CVE-2026-112401`, `CVE-2026-112391`, `CVE-2026-112894`, `CVE-2026-112406`, `CVE-2026-112399`, `CVE-2026-112892`, `CVE-2026-112393`, `CVE-2026-96638`, `CVE-2026-96640`, `CVE-2026-96778`, `GHSA-78g4-xqwv-q3g8`, `CVE-2026-128067`, `CVE-2026-128066`.

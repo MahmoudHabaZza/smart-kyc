@@ -2,7 +2,7 @@
 
 AI-powered remote identity verification for banks (Egyptian national ID).
 This repository is developed **one step per commit**; the current state is
-**Step 12: signed decisions, bank delivery, and tenant-scoped manual review**. Automated checks and the decision are backend-triggered only.
+**Step 13: signed decisions, review, admin/auditor controls and privacy operations**. Automated checks and the decision are backend-triggered only.
 Terminal decisions are signed with Ed25519, delivered through a durable outbox,
 can be pulled by the bank and are independently verified by a dev-only mock bank
 service. Reviewers can inspect cases, approve, reject, request resubmission, poll notifications and view their own action history; see `docs/review.md`.
@@ -21,7 +21,7 @@ service. Reviewers can inspect cases, approve, reject, request resubmission, pol
   dedicated `ai` queue/worker for `run_id_verification` and
   `run_biometric_verification`, a `default`-queue `run_automated_verification`
   task for Step 9 I/O checks, and the periodic `expire_stale_sessions`,
-  `cleanup_orphan_documents` and `redispatch_stuck_cases` tasks.
+  `cleanup_orphan_documents`, `redispatch_stuck_cases` and daily retention tasks.
 - JWT login with Argon2 password hashing, Redis-backed per-IP/per-email
   lockout, `get_current_user`, `require_roles(...)` and `GET /auth/me`.
 - Append-only `audit_logs` with a monotonic sequence, dedicated-key HMAC hash
@@ -914,16 +914,24 @@ pending cases with `python -m app.modules.review.cli backfill`.
 12. Manual review, reviewer actions, notifications and history.
 13. Admin/auditor APIs, seed script, retention job and final docs.
 
-## Part 13A endpoint overview
+## Step 13 endpoint overview
 
 | Audience | Route families | Access |
 | --- | --- | --- |
-| Public | `GET /health`, `POST /auth/login`, `GET /.well-known/ekyc-keys`, `GET /client/consent-notice` | Public, read-only/status or login |
-| Client | `/client/*` (except the public consent notice) | One-time launch token for redemption, then client JWT |
-| Bank | `/bank/*`, `/decisions/*` | Bank API key; bank-scoped data |
-| Reviewer | `/review/*` | Platform JWT with `bank_reviewer`; tenant scoped |
-| Admin | `/admin/banks*`, `/admin/users*`, `/admin/keys*`, `/admin/mock*`, `/admin/signing-keys` | Platform JWT with `platform_admin` |
-| Auditor | `/audit/*`, `GET /admin/stats` | Platform JWT with `auditor`; read-only |
+| Public | `GET /health`, `POST /auth/login`, `GET /.well-known/ekyc-keys`, `GET /client/consent-notice`, `POST /client/session/redeem` | Public status/JWKS/login and one-time launch-token redemption |
+| Client | `GET /client/session*`, `POST /client/consent`, `/client/personal-info*`, `/client/id-document`, `/client/biometric/start`, `/client/selfie` | One-time launch token for redemption, then client JWT |
+| Bank | `POST /bank/sessions`, `GET /bank/sessions/{session_id}/decision` | Bank API key; bank-scoped data |
+| Reviewer | `/review/cases*`, `/review/notifications*`, `/review/my-decisions`, `GET /auth/me` | Platform JWT with `bank_reviewer`; tenant scoped |
+| Admin | `/admin/banks*` (including config and keys), `/admin/users*`, `/admin/keys*`, `/admin/mock/*`, `GET /admin/signing-keys`, `GET /admin/stats`, `GET /auth/me` | Platform JWT with `platform_admin`; platform-level mutations are audited |
+| Auditor | `/audit/logs`, `/audit/verify`, `/audit/export`, `GET /admin/stats`, `GET /auth/me` | Platform JWT with `auditor`; read-only |
+
+| Role | Permissions |
+| --- | --- |
+| Client | Read own verification progress; submit consent, identity details and images. |
+| Bank API key | Create sessions and pull final decisions for that bank. |
+| Reviewer | Read and resolve cases for the assigned bank; no platform administration or audit access. |
+| Admin | Manage banks, keys, users, per-bank scoring, demo mock data and platform statistics. |
+| Auditor | Read audit records, verify/export the audit chain and read aggregate statistics. |
 
 Scoring configuration is `GET/PUT /admin/banks/{bank_id}/config`; updates use the
 returned `version` and stale writes return `409 CONFLICT`. Configuration edits
@@ -932,3 +940,38 @@ weights and threshold snapshot. Mock reference tables are fake demo fixtures
 only. Never enter real identity or screening data. Mock mutations are refused
 in staging and production unless `ALLOW_MOCK_DATA_IN_NONDEV=true` is explicitly
 set.
+
+
+### Retention and backups
+
+Celery Beat runs privacy retention daily. Preview with
+`docker compose exec -T api python -m app.modules.retention.cli run --dry-run`;
+apply with the same command and `run` without `--dry-run`. `PII_RETENTION_DAYS`
+defaults to 365 days and `NATIONAL_ID_WINDOW_SECONDS` controls blind-index
+retention.
+
+Run `scripts/backup_restore.ps1 backup -Directory D:\smart-ekyc-backups` from
+PowerShell to save a PostgreSQL logical dump and an archive of encrypted
+document storage on D:. Run `scripts/backup_restore.ps1 verify -Directory
+D:\smart-ekyc-backups -TemporaryDatabase smart_kyc_restore_check` to restore the
+latest dump into a new temporary database, compare key table counts, verify the
+audit chain and drop only that temporary database. Backup files are sensitive
+and remain outside the repository. The 4-hour recovery target is not a measured
+RTO guarantee; measure restore duration for the deployment before relying on it.
+
+### Smoke commands
+
+- `docker compose exec -T api python scripts/smoke_flow.py happy --via-mock-bank`
+- `docker compose exec -T api python scripts/smoke_flow.py blacklist_id_match --via-mock-bank`
+- `docker compose exec -T api python scripts/smoke_flow.py happy --ai-scenario forgery_suspicious --review approve`
+- `docker compose exec -T api python scripts/load_check.py --n 10`
+
+The mock bank setup entry point is `python -m scripts.setup_mock_bank`. Use
+`docs/operations.md` for the full route inventory, role matrix, rate limits, key
+rotation and recovery procedures.
+
+The quick-start commands above were run from `backend`: Compose build/start,
+mock-bank setup, the health request, `docker compose ps`, and plain
+`docker compose down` followed by `docker compose up -d` all succeeded. The
+existing `.env` was already present, so the conditional copy command was not
+needed.

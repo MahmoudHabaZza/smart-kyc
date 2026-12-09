@@ -212,3 +212,12 @@ origin continues at biometric start; biometric origin queues automated checks;
 automated and decision origins produce a reviewer-sourced terminal decision;
 signing origin retries the existing terminal signature. Review resubmission
 returns to `RESUBMISSION_REQUIRED` without incrementing a retry counter.
+
+
+## Retention behavior
+
+Retention changes no case status. Only `verified` and `rejected` are terminal for
+privacy processing. Expired encrypted document files are deleted and document
+rows become `deleted`; older terminal cases keep their status, scores, stage
+names and decisions while encrypted PII, OCR, correction values and reviewer
+justifications become fixed tombstones. Non-terminal cases are never changed.

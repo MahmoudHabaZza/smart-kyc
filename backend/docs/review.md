@@ -85,3 +85,11 @@ Stable action errors include `REVIEW_JUSTIFICATION_REQUIRED`,
 `REVIEW_TASK_ALREADY_RESOLVED`, `REVIEW_CASE_NOT_ACTIONABLE`,
 `REVIEW_APPROVAL_BLACKLIST_NOT_CLEAR`, and
 `REVIEW_APPROVAL_RESCREEN_FAILED`. The final error is retryable (HTTP 503).
+
+
+## Retention and preserved decisions
+
+After `PII_RETENTION_DAYS` and terminal-case checks, reviewer justifications and
+case PII/OCR/correction values are replaced with tombstones. Reviewer action
+ids, action outcomes, stable reason codes, stage scores and signed decisions
+remain available. Retention never modifies `audit_logs` or a signed decision.

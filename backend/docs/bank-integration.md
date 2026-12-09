@@ -302,3 +302,11 @@ this automatically, while `--tamper-check` sends a shape-valid modified outcome
 with the original signature and proves `401 SIGNATURE_INVALID` leaves the
 stored outcome unchanged. PENDING_REVIEW pull responses have no signed payload,
 so no delivery reaches the receiver for `pending_manual_review`.
+
+
+## Retention of completed cases
+
+The platform may erase terminal-case PII after its configured retention period.
+This does not alter the signed decision payload, signature, delivery record or
+bank pull result. Banks should retain the signed decision and their own case
+reference under their applicable retention schedule.
