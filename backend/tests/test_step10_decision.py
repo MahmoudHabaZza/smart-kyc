@@ -22,6 +22,7 @@ from app.modules.client.service import current_step
 from app.modules.decisions.models import Decision
 from app.modules.decisions.service import _summary
 from app.modules.delivery.models import stable_delivery_id
+from app.modules.review.models import ReviewOrigin, ReviewResolution, ReviewTask, ReviewTaskStatus
 from app.modules.scoring.defaults import (
     DEFAULT_APPROVAL_THRESHOLD,
     DEFAULT_DECISION_THRESHOLDS,
@@ -187,6 +188,47 @@ def test_config_validation_normalises_weights_and_preserves_floors() -> None:
     assert round(sum(config.weights.values()), 6) == 1.0
     assert config.approval_threshold == DEFAULT_APPROVAL_THRESHOLD
     assert config.component_floors["liveness"] == 0.8
+
+
+def test_manually_approved_forgery_stage_is_full_authenticity_evidence() -> None:
+    evidence = _evidence()
+    stages = dict(evidence.stages)
+    stages[StageType.FORGERY_DETECTION] = _stage(
+        StageType.FORGERY_DETECTION,
+        1.0,
+        {"manually_passed": True},
+    )
+    evaluation = evaluate(
+        Evidence(
+            blacklist_status=evidence.blacklist_status,
+            government_status=evidence.government_status,
+            stages=stages,
+        ),
+        _config(),
+    )
+
+    assert evaluation.component_scores["forgery_authenticity"] == 1.0
+    assert evaluation.outcome is DecisionOutcome.VERIFIED
+
+
+def test_configured_risk_action_is_snapshotted_and_applied() -> None:
+    actions = {
+        "image_quality_risk": "manual_review",
+        "forgery_risk": "manual_review",
+        "liveness_risk": "reject",
+        "face_match_risk": "manual_review",
+    }
+    config = validate_scoring_config(
+        dict(DEFAULT_SCORING_WEIGHTS),
+        DEFAULT_APPROVAL_THRESHOLD,
+        {
+            **DEFAULT_DECISION_THRESHOLDS,
+            "risk_indicator_actions": actions,
+        },
+    )
+    result = evaluate(_evidence(risk_indicator=True), config)
+    assert result.outcome is DecisionOutcome.REJECTED
+    assert result.thresholds["risk_indicator_actions"] == actions
 
 
 @pytest.mark.parametrize(
@@ -359,6 +401,38 @@ async def test_verified_decision_is_persisted_once_and_stores_no_pii(
         AuditAction.DECISION_DELIVERY_QUEUED.value,
     }
     assert snapshot["actions"].count(AuditAction.DECISION_SCORED.value) == 1
+
+
+@pytest.mark.asyncio
+async def test_verified_after_manual_approval_has_manual_decision_source(
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+    seeded: dict[str, Any],
+) -> None:
+    monkeypatch.setattr(tasks, "SessionFactory", session_factory)
+    monkeypatch.setattr(hooks, "enqueue_decision_delivery", lambda _delivery_id: None)
+    case_id = await _make_ready_case(session_factory, seeded["bank_a"])
+    async with session_factory() as session:
+        with tenant_scope(seeded["bank_a"]):
+            session.add(
+                ReviewTask(
+                    bank_id=seeded["bank_a"],
+                    case_id=case_id,
+                    origin=ReviewOrigin.ID,
+                    status=ReviewTaskStatus.RESOLVED,
+                    resolution=ReviewResolution.APPROVED,
+                    resolved_by=seeded["reviewer_a"],
+                    resolved_at=datetime.now(UTC),
+                )
+            )
+            await session.commit()
+
+    assert await tasks._run_decision(case_id) == CaseStatus.VERIFIED.value
+    snapshot = await _snapshot(session_factory, case_id)
+    decision = snapshot["decisions"][0]
+    assert decision.source is DecisionSource.REVIEWER
+    assert decision.reviewer_user_id == seeded["reviewer_a"]
+    assert '"decision_source":"manual"' in str(decision.payload)
 
 
 @pytest.mark.asyncio

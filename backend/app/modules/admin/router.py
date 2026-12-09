@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
+from typing import Any
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,15 +17,26 @@ from app.core.enums import AuditActorType, UserRole
 from app.core.errors import AppError, ErrorCode
 from app.db.session import get_db_session
 from app.db.tenancy import platform_scope
+from app.modules.admin.config import router as config_router
+from app.modules.admin.mock import router as mock_router
+from app.modules.admin.stats import router as stats_router
 from app.modules.audit.service import record
 from app.modules.auth.deps import AuthContext, require_roles
 from app.modules.auth.models import User
 from app.modules.auth.security import hash_password
 from app.modules.banks.models import Bank, BankApiKey
 from app.modules.banks.service import create_api_key, create_bank, revoke_api_key, rotate_api_key
+from app.modules.scoring.defaults import (
+    DEFAULT_ID_VERIFICATION_THRESHOLDS,
+    DEFAULT_RISK_INDICATOR_ACTIONS,
+)
+from app.modules.scoring.models import BiometricThreshold, ScoringConfig
 from app.modules.signing.keys import get_key_ring
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+router.include_router(config_router)
+router.include_router(mock_router)
+router.include_router(stats_router)
 admin_only = require_roles(UserRole.PLATFORM_ADMIN)
 
 
@@ -75,6 +89,72 @@ class UserView(BaseModel):
     email: str
     role: UserRole
     is_active: bool
+
+
+class ConfigUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(ge=1)
+    weights: dict[str, float]
+    approval_threshold: float
+    component_floors: dict[str, float]
+    risk_indicator_actions: dict[str, str]
+    id_thresholds: dict[str, float]
+    biometric_thresholds: dict[str, float]
+    external_thresholds: dict[str, Any]
+
+
+class MockGovInput(BaseModel):
+    national_id: str = Field(min_length=1, max_length=64)
+    full_name: str = Field(min_length=1, max_length=200)
+    date_of_birth: str = Field(min_length=1, max_length=32)
+    gender: str = Field(min_length=1, max_length=16)
+    registered_address: str | None = Field(default=None, max_length=500)
+
+
+class MockBlacklistInput(BaseModel):
+    national_id: str | None = Field(default=None, max_length=64)
+    full_name: str | None = Field(default=None, max_length=200)
+    list_type: str
+    notes: str | None = Field(default=None, max_length=500)
+
+
+def _validate_id_thresholds(values: dict[str, float]) -> dict[str, float]:
+    if set(values) != set(DEFAULT_ID_VERIFICATION_THRESHOLDS):
+        raise AppError(
+            ErrorCode.SCORING_CONFIG_INVALID,
+            "ID threshold configuration is invalid.",
+            status_code=422,
+            details={"reason": "unexpected_id_thresholds"},
+        )
+    if any(isinstance(v, bool) or not 0 <= v <= 1 for v in values.values()):
+        raise AppError(
+            ErrorCode.SCORING_CONFIG_INVALID,
+            "ID threshold configuration is invalid.",
+            status_code=422,
+            details={"reason": "id_threshold_out_of_range"},
+        )
+    return {k: float(v) for k, v in values.items()}
+
+
+def _config_document(row: ScoringConfig, biometric: BiometricThreshold) -> dict[str, Any]:
+    decision = row.decision_thresholds
+    return {
+        "version": row.version,
+        "weights": dict(row.weights),
+        "approval_threshold": row.approval_threshold,
+        "component_floors": dict(decision.get("component_floors", {})),
+        "risk_indicator_actions": dict(
+            decision.get("risk_indicator_actions", DEFAULT_RISK_INDICATOR_ACTIONS)
+        ),
+        "id_thresholds": dict(row.id_thresholds),
+        "biometric_thresholds": dict(biometric.thresholds),
+        "external_thresholds": dict(row.external_thresholds),
+    }
+
+
+def _config_hash(value: dict[str, Any]) -> str:
+    raw = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(raw).hexdigest()
 
 
 async def audit(

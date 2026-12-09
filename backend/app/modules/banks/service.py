@@ -25,6 +25,7 @@ from app.modules.scoring.defaults import (
     DEFAULT_EXTERNAL_THRESHOLDS,
     DEFAULT_HARD_RULES,
     DEFAULT_ID_VERIFICATION_THRESHOLDS,
+    DEFAULT_RISK_INDICATOR_ACTIONS,
     DEFAULT_SCORING_WEIGHTS,
 )
 from app.modules.scoring.models import BiometricThreshold, ScoringConfig
@@ -100,8 +101,10 @@ async def create_bank(
             id_thresholds=dict(DEFAULT_ID_VERIFICATION_THRESHOLDS),
             external_thresholds=dict(DEFAULT_EXTERNAL_THRESHOLDS),
             decision_thresholds={
-                "component_floors": dict(DEFAULT_DECISION_THRESHOLDS["component_floors"])
+                "component_floors": dict(DEFAULT_DECISION_THRESHOLDS["component_floors"]),
+                "risk_indicator_actions": dict(DEFAULT_RISK_INDICATOR_ACTIONS),
             },
+            version=1,
         )
     )
     session.add(

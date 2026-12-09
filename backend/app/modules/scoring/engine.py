@@ -19,6 +19,7 @@ from typing import Any
 from app.core.enums import AIStatus, DecisionOutcome, StageType
 from app.core.errors import AppError, ErrorCode
 from app.modules.cases.models import BlacklistStatus, GovernmentStatus
+from app.modules.scoring.defaults import DEFAULT_RISK_INDICATOR_ACTIONS
 
 ENGINE_VERSION = "1.0"
 
@@ -77,6 +78,7 @@ class ScoringConfig:
     weights: dict[str, float]
     approval_threshold: float
     component_floors: dict[str, float]
+    risk_indicator_actions: dict[str, str]
 
 
 @dataclass(frozen=True)
@@ -148,7 +150,8 @@ def validate_scoring_config(
     threshold = _number(approval_threshold, "approval_threshold", reason="non_numeric")
 
     floors_raw = decision_thresholds.get("component_floors")
-    if set(decision_thresholds) != {"component_floors"} or not isinstance(floors_raw, Mapping):
+    allowed_threshold_keys = {"component_floors", "risk_indicator_actions"}
+    if set(decision_thresholds) - allowed_threshold_keys or not isinstance(floors_raw, Mapping):
         raise AppError(
             ErrorCode.SCORING_CONFIG_INVALID,
             invalid,
@@ -163,10 +166,31 @@ def validate_scoring_config(
             details={"reason": "unexpected_component_floors"},
         )
     floors = {key: _number(floors_raw[key], key, reason="non_numeric_floor") for key in COMPONENTS}
+    actions_raw = decision_thresholds.get("risk_indicator_actions", DEFAULT_RISK_INDICATOR_ACTIONS)
+    if not isinstance(actions_raw, Mapping) or set(actions_raw) != set(
+        DEFAULT_RISK_INDICATOR_ACTIONS
+    ):
+        raise AppError(
+            ErrorCode.SCORING_CONFIG_INVALID,
+            invalid,
+            status_code=500,
+            details={"reason": "unexpected_risk_indicator_actions"},
+        )
+    if any(
+        not isinstance(value, str) or value not in {"manual_review", "reject"}
+        for value in actions_raw.values()
+    ):
+        raise AppError(
+            ErrorCode.SCORING_CONFIG_INVALID,
+            invalid,
+            status_code=500,
+            details={"reason": "invalid_risk_indicator_action"},
+        )
     return ScoringConfig(
         weights=normalized,
         approval_threshold=threshold,
         component_floors=floors,
+        risk_indicator_actions=dict(actions_raw),
     )
 
 
@@ -181,6 +205,8 @@ def _indicator_number(value: Any) -> float | None:
 
 def _component_value(component: str, stage: StageEvidence) -> float:
     """Convert one passing stage score into a higher-is-better component score."""
+    if stage.indicators.get("manually_passed") is True:
+        return 1.0
     if component == "forgery_authenticity":
         authenticity = _indicator_number(stage.indicators.get("authenticity_indicators"))
         return authenticity if authenticity is not None else round(1.0 - stage.score, 6)
@@ -266,6 +292,7 @@ def _evaluation(
     thresholds: dict[str, Any] = {
         "approval_threshold": config.approval_threshold,
         "component_floors": dict(config.component_floors),
+        "risk_indicator_actions": dict(config.risk_indicator_actions),
     }
     if extra_thresholds:
         thresholds.update(extra_thresholds)
@@ -326,6 +353,15 @@ def evaluate(evidence: Evidence, config: ScoringConfig) -> Evaluation:
             extra_thresholds={"failed_floors": failed_floors},
         )
     if risks:
+        if any(config.risk_indicator_actions[risk] == "reject" for risk in risks):
+            return _evaluation(
+                outcome=DecisionOutcome.REJECTED,
+                overall_score=overall,
+                component_scores=scores,
+                config=config,
+                reason_codes=(ErrorCode.SCORING_RISK_INDICATOR_DETECTED.value,),
+                risk_indicators=risks,
+            )
         return _evaluation(
             outcome=DecisionOutcome.PENDING_MANUAL_REVIEW,
             overall_score=overall,

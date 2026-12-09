@@ -18,9 +18,11 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.db.session import SessionFactory
 from app.db.tenancy import platform_scope, tenant_scope
 from app.external.enums import parse_scenario
+from app.external.models import MockBlacklistEntry, MockGovRecord
 from app.external.scenario_store import (
     ALL_SERVICES,
     clear_override,
@@ -34,6 +36,7 @@ from app.modules.cases.models import VerificationCase
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
+    subparsers.add_parser("seed-demo", help="idempotently add fake demo reference rows")
     for name in ("set-scenario", "clear-scenario"):
         sub = subparsers.add_parser(name)
         sub.add_argument("--case-id", required=True, type=uuid.UUID)
@@ -62,6 +65,47 @@ async def _case_bank_id(session: AsyncSession, case_id: uuid.UUID) -> uuid.UUID:
 
 async def _run(args: argparse.Namespace) -> None:
     async with SessionFactory() as session:
+        if args.command == "seed-demo":
+            settings = get_settings()
+            if (
+                settings.environment in {"staging", "production"}
+                and not settings.allow_mock_data_in_nondev
+            ):
+                raise SystemExit("Mock demo seeding is disabled in this environment.")
+            with platform_scope():
+                ids = ("000000000001", "000000000002")
+                for national_id, name, dob, gender in (
+                    (ids[0], "DEMO PERSON ALPHA", "1990-01-01", "male"),
+                    (ids[1], "DEMO PERSON BETA", "1992-02-02", "female"),
+                ):
+                    exists = await session.scalar(
+                        select(MockGovRecord.id).where(MockGovRecord.national_id == national_id)
+                    )
+                    if exists is None:
+                        session.add(
+                            MockGovRecord(
+                                national_id=national_id,
+                                full_name=name,
+                                date_of_birth=dob,
+                                gender=gender,
+                                registered_address="DEMO ADDRESS ONLY",
+                            )
+                        )
+                bl = await session.scalar(
+                    select(MockBlacklistEntry.id).where(MockBlacklistEntry.national_id == ids[1])
+                )
+                if bl is None:
+                    session.add(
+                        MockBlacklistEntry(
+                            national_id=ids[1],
+                            full_name="DEMO PERSON BETA",
+                            list_type="financial_compliance",
+                            notes="FAKE DEMO ENTRY",
+                        )
+                    )
+                await session.commit()
+            print("demo mock records seeded (idempotent; fake data only)")
+            return
         bank_id = await _case_bank_id(session, args.case_id)
         with tenant_scope(bank_id):
             if args.command == "set-scenario":

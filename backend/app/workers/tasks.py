@@ -39,6 +39,7 @@ from app.modules.cases.service import (
     case_tenant_scope,
     transition_case_status,
 )
+from app.modules.review.models import ReviewResolution, ReviewTask
 from app.modules.scoring.engine import (
     COMPONENT_STAGE_TYPES,
     COMPONENTS,
@@ -388,6 +389,18 @@ async def _finalize_evaluation(
     if evaluation.outcome is DecisionOutcome.VERIFIED:
         from app.modules.decisions.service import create_decision
 
+        reviewer_id = await session.scalar(
+            select(ReviewTask.resolved_by)
+            .where(
+                ReviewTask.case_id == case_id,
+                ReviewTask.resolution == ReviewResolution.APPROVED,
+                ReviewTask.resolved_by.is_not(None),
+            )
+            .order_by(ReviewTask.resolved_at.desc())
+            .limit(1)
+        )
+        source = DecisionSource.REVIEWER if reviewer_id is not None else DecisionSource.AUTOMATED
+
         decision = await create_decision(
             session,
             bank_id=bank_id,
@@ -401,7 +414,8 @@ async def _finalize_evaluation(
                 "risk_indicators": list(evaluation.risk_indicators),
             },
             case_id=case_id,
-            source=DecisionSource.AUTOMATED,
+            source=source,
+            reviewer_user_id=reviewer_id,
         )
         # If signing failed, the decision was downgraded to manual review.
         if decision.decision is DecisionOutcome.VERIFIED:
@@ -492,6 +506,7 @@ async def _run_decision(case_id: uuid.UUID) -> str:
                     config_row.decision_thresholds,
                 )
                 evaluation = evaluate(evidence, config)
+                evaluation.thresholds["config_version"] = config_row.version
             except AppError as exc:
                 evaluation = _failure_evaluation(
                     ErrorCode.SCORING_CONFIG_INVALID,

@@ -58,6 +58,8 @@ class Settings(BaseSettings):
     # Application
     app_name: str = "Smart e-KYC Platform"
     environment: Literal["development", "testing", "staging", "production"] = "development"
+    # Explicit break-glass flag for fake demo datasets only.
+    allow_mock_data_in_nondev: bool = False
     debug: bool = False
     log_level: str = "INFO"
     log_json: bool = True

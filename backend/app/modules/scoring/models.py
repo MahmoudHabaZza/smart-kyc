@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import JSON, CheckConstraint, Float, ForeignKey, String, UniqueConstraint
+from sqlalchemy import JSON, CheckConstraint, Float, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -33,6 +33,9 @@ class ScoringConfig(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):
     external_thresholds: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     # Step 10 unattended-decision floors (validated by the pure scoring engine).
     decision_thresholds: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+
+    __mapper_args__ = {"version_id_col": version}
 
 
 class ScoreEvaluation(Base, UUIDPrimaryKeyMixin, TimestampMixin, TenantScoped):

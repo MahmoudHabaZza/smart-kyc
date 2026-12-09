@@ -291,6 +291,7 @@ async def seeded(session_factory: async_sessionmaker[AsyncSession]) -> dict[str,
                 full_name="Platform Admin",
                 password_hash=_TEST_PASSWORD_HASH,
                 role=UserRole.PLATFORM_ADMIN,
+                is_active=True,
             )
             auditor = User(
                 bank_id=None,
@@ -298,6 +299,7 @@ async def seeded(session_factory: async_sessionmaker[AsyncSession]) -> dict[str,
                 full_name="Platform Auditor",
                 password_hash=_TEST_PASSWORD_HASH,
                 role=UserRole.AUDITOR,
+                is_active=True,
             )
             reviewer_a = User(
                 bank_id=bank_a.id,
@@ -305,6 +307,7 @@ async def seeded(session_factory: async_sessionmaker[AsyncSession]) -> dict[str,
                 full_name="Reviewer A",
                 password_hash=_TEST_PASSWORD_HASH,
                 role=UserRole.BANK_REVIEWER,
+                is_active=True,
             )
             reviewer_b = User(
                 bank_id=bank_b.id,
@@ -312,6 +315,7 @@ async def seeded(session_factory: async_sessionmaker[AsyncSession]) -> dict[str,
                 full_name="Reviewer B",
                 password_hash=_TEST_PASSWORD_HASH,
                 role=UserRole.BANK_REVIEWER,
+                is_active=True,
             )
             suspended_user = User(
                 bank_id=bank_a.id,

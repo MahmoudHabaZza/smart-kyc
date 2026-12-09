@@ -35,6 +35,13 @@ DEFAULT_DECISION_THRESHOLDS: dict[str, dict[str, float]] = {
     }
 }
 
+DEFAULT_RISK_INDICATOR_ACTIONS: dict[str, str] = {
+    "image_quality_risk": "manual_review",
+    "forgery_risk": "manual_review",
+    "liveness_risk": "manual_review",
+    "face_match_risk": "manual_review",
+}
+
 # Step 7 ID-stage gates are per-bank and stored in ``scoring_configs``. They
 # are thresholds only, not a scoring model; Step 10 owns the weighted engine.
 # Every indicator value is a quality/confidence score where higher is better.
