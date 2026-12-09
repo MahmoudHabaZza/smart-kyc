@@ -1557,3 +1557,51 @@ Post-fix live Compose results:
   `test_e2e_signed_webhook_and_tenant_scoped_pull_agree`,
   `test_bank_pull_states_have_no_payload_or_signature` and
   `test_client_never_receives_internal_reason_codes`.
+
+## Step 13 implementation status — 2026-12-09 (partial)
+
+### Delivered in this worktree
+
+- Added platform-admin routes for bank create/list/get/update/suspend/reactivate,
+  bank API-key create/list/rotate/revoke, reviewer/auditor/admin user create/list,
+  user suspend/reactivate/password reset, and signing-key kid/status listing.
+  Mutations record actor, target and changed-key names. Raw API keys are returned
+  only on create/rotate; the model stores hashes.
+- Added a bounded auditor JSON-lines/CSV export that omits audit metadata, IP and
+  user-agent fields. Existing audit log/verify routes remain role restricted.
+- Added nosniff, frame-deny, referrer and authenticated JSON no-store headers.
+- Regenerated `docs/openapi.json`.
+- New audit action names: `admin_bank_created`, `admin_bank_updated`,
+  `admin_user_created`, `admin_user_status_changed`,
+  `admin_user_password_changed`. Bank key lifecycle uses existing
+  `api_key_created` and `api_key_revoked` actions.
+- No migration or new setting was added.
+
+### Verification outputs
+
+- Host: Ruff check passed; format check passed (210 files); mypy passed (139
+  source files); pytest **558 passed, 2 skipped** (PostgreSQL tests require the
+  Compose flag).
+- Compose: seven services running; API, mock bank, PostgreSQL and Redis healthy;
+  Alembic current `d3b8a19f5c42 (head)`. Compose pytest reported **558 passed,
+  2 skipped**; with `RUN_POSTGRES_INTEGRATION=1`, **560 passed**, including both
+  PostgreSQL review integration tests.
+- Live review smokes: liveness-suspicious biometric rejection passed with a
+  signature-verified `MANUAL_REJECTION`; ambiguous face match resubmission
+  passed with generic `CAPTURE_NEW_SELFIE`; both checked client responses for
+  tipping-off disclosures. Forgery-suspected ID approval did not reach verified:
+  the run returned to review at the scoring component floor. Source now assigns
+  full score to the manually approved origin stage, but that last correction
+  was not rebuilt or live-verified within the two-compose-build limit.
+- Current `docker system df -v` volume sizes: postgres 69.42 MB, Redis 2.178 MB,
+  document storage 147.2 kB, mock-bank 53.25 kB. No pre-load-check snapshot
+  exists; the load check was not run.
+
+### Not implemented or not verified
+
+Per-bank scoring configuration/versioning, mock-data CRUD/seed guard, stats,
+retention task/CLI and retention tests, route-inventory test, endpoint role
+matrices, CORS checks, structured-log PII test, dependency audit, load-check
+script, backup/restore proof, rate-limit/key-rotation operations documentation,
+complete README endpoint/role/troubleshooting documentation, and a fresh
+migration cycle were not completed. No annotated Step 13 tag was created.
