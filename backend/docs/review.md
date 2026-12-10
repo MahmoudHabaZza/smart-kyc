@@ -36,6 +36,12 @@ enters `PENDING_MANUAL_REVIEW`:
 | Scoring/decision engine | `decision` | Reviewer sourced final decision |
 | Decision signing failure | `signing` | Existing terminal decision is signed again |
 
+`government_not_found` is an external screening result, so its last persisted
+pipeline stage is `government_check` and the intended review origin is
+`automated`. This origin describes the pipeline area that requested review; it
+does not imply the government record was found or disclose that reason to the
+client. The derivation is covered by `test_review_origin_is_derived_from_latest_stage`.
+
 Approval always re-runs blacklist screening for the submitted name and national
 ID using the external provider's minimal context. An exact ID hit always
 rejects. A name-only hit rejects when the bank is configured to reject it;
