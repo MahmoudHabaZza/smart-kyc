@@ -59,7 +59,7 @@ MOCK_BANK_BASE_URL = os.getenv("SMOKE_MOCK_BANK_URL", "http://mock_bank:9000")
 FULL_NAME = "Smoke Applicant"
 DATE_OF_BIRTH = "1995-05-01"
 ADDRESS = "12 Nile Street, Cairo"
-NATIONAL_ID = "29505011412379"
+NATIONAL_ID = os.getenv("SMOKE_NATIONAL_ID", "29505011412379")
 GENDER = "male"
 RETURN_URL = "https://smoke.example/return"
 
@@ -137,6 +137,11 @@ async def _request_json(
     **kwargs: Any,
 ) -> dict[str, Any]:
     response = await client.request(method, path, **kwargs)
+    if os.getenv("LOAD_CHECK") == "1":
+        print(
+            f"load_stage=request:{method}:{path}:http={response.status_code}",
+            flush=True,
+        )
     try:
         payload: Any = response.json()
     except ValueError:
@@ -274,6 +279,8 @@ async def _poll(
     client_responses: list[Any],
     timeout_seconds: float = 180.0,
 ) -> dict[str, Any]:
+    if os.getenv("LOAD_CHECK") == "1":
+        print(f"load_stage=wait:{label}", flush=True)
     deadline = time.monotonic() + timeout_seconds
     last: dict[str, Any] = {}
     while time.monotonic() < deadline:
