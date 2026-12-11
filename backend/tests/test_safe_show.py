@@ -1,4 +1,4 @@
-from scripts.safe_show import mask_text
+from scripts.safe_show import mask_text, outline_python
 
 
 def test_masks_database_url_userinfo_password() -> None:
@@ -24,3 +24,32 @@ def test_masks_sensitive_values_and_long_encoded_values() -> None:
     assert "token-value" not in result
     assert "0123456789abcdef0123456789abcdef" not in result
     assert "PUBLIC_VALUE=[REDACTED]" in result
+
+
+def test_python_outline_hides_plain_multiline_fstring_and_bytes_literals() -> None:
+    source = '''
+def credential_flow(user_name="plain credential literal"):
+    innocuous = "fake-user-password"
+    multiline = """multi-line synthetic value
+second line"""
+    rendered = f"fake-token-prefix {user_name} fake-token-suffix"
+    binary = b"synthetic-bytes-key"
+    return rendered
+
+def test_named_behavior():
+    pass
+'''
+    outlined = outline_python(source)
+    for literal in (
+        "plain credential literal",
+        "fake-user-password",
+        "multi-line synthetic value",
+        "second line",
+        "fake-token-prefix",
+        "fake-token-suffix",
+        "synthetic-bytes-key",
+    ):
+        assert literal not in outlined
+    assert "def credential_flow" in outlined
+    assert "def test_named_behavior" in outlined
+    assert "return rendered" in outlined
