@@ -8,8 +8,6 @@ import hmac
 import json
 import uuid
 from asyncio import AbstractEventLoop
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Any
@@ -18,10 +16,12 @@ from weakref import WeakKeyDictionary
 from fastapi import Request
 from pydantic import BaseModel
 from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.enums import AuditActorType
+from app.core.errors import AppError, ErrorCode
 from app.modules.audit.models import CHAIN_HEAD_ID, GENESIS_HASH, AuditChainHead, AuditLog
 from app.modules.audit.sanitizer import sanitize_metadata
 
@@ -152,21 +152,68 @@ def hash_of_entry(entry: AuditLog) -> str:
     )
 
 
-@asynccontextmanager
-async def _chain_lock(session: AsyncSession) -> AsyncIterator[AuditChainHead]:
-    """Serialise appends: PostgreSQL advisory lock + locked chain-head row."""
+def _is_lock_timeout(exc: DBAPIError) -> bool:
+    original = exc.orig
+    return (
+        getattr(original, "sqlstate", None) == "55P03"
+        or getattr(original, "pgcode", None) == "55P03"
+    )
+
+
+def _lock_timeout_error() -> AppError:
+    return AppError(
+        ErrorCode.AUDIT_LOCK_TIMEOUT,
+        "Audit append could not acquire its database lock in time.",
+        status_code=503,
+    )
+
+
+async def _locked_chain_head(session: AsyncSession) -> AuditChainHead:
+    """Lock the chain head first so the advisory section can stay short."""
+    settings = get_settings()
     bind = session.get_bind()
-    if bind.dialect.name == "postgresql":
+    try:
+        if bind.dialect.name == "postgresql":
+            await session.execute(
+                text("SELECT set_config('lock_timeout', :timeout, true)"),
+                {"timeout": f"{settings.db_audit_lock_timeout_ms}ms"},
+            )
+        head = await session.scalar(
+            select(AuditChainHead).where(AuditChainHead.id == CHAIN_HEAD_ID).with_for_update()
+        )
+        if head is None:
+            head = AuditChainHead(id=CHAIN_HEAD_ID, sequence_number=0, last_hash=GENESIS_HASH)
+            session.add(head)
+            await session.flush()
+        return head
+    except DBAPIError as exc:
+        if _is_lock_timeout(exc):
+            raise _lock_timeout_error() from exc
+        raise
+
+
+async def _acquire_append_lock(session: AsyncSession) -> bool:
+    """Acquire a session lock immediately before the audit insert."""
+    if session.get_bind().dialect.name != "postgresql":
+        return False
+    try:
         await session.execute(
-            text("SELECT pg_advisory_xact_lock(:key)"),
+            text("SELECT pg_advisory_lock(:key)"),
             {"key": get_settings().audit_chain_lock_key},
         )
-    head = await session.get(AuditChainHead, CHAIN_HEAD_ID, with_for_update=True)
-    if head is None:
-        head = AuditChainHead(id=CHAIN_HEAD_ID, sequence_number=0, last_hash=GENESIS_HASH)
-        session.add(head)
-        await session.flush()
-    yield head
+        return True
+    except DBAPIError as exc:
+        if _is_lock_timeout(exc):
+            raise _lock_timeout_error() from exc
+        raise
+
+
+async def _release_append_lock(session: AsyncSession) -> None:
+    """Release the session lock as soon as the audit row has flushed."""
+    await session.execute(
+        text("SELECT pg_advisory_unlock(:key)"),
+        {"key": get_settings().audit_chain_lock_key},
+    )
 
 
 async def record(
@@ -185,7 +232,8 @@ async def record(
     """Append one sanitised entry to the chain (caller controls the commit)."""
     clean_metadata: dict[str, Any] = sanitize_metadata(metadata or {})
     created_at = datetime.now(UTC)
-    async with _append_lock(), _chain_lock(session) as head:
+    async with _append_lock():
+        head = await _locked_chain_head(session)
         sequence_number = head.sequence_number + 1
         prev_hash = head.last_hash
         str_target_id = str(target_id) if target_id is not None else None
@@ -219,10 +267,21 @@ async def record(
             prev_hash=prev_hash,
             hash=entry_hash,
         )
-        session.add(entry)
-        head.sequence_number = sequence_number
-        head.last_hash = entry_hash
-        await session.flush()
+        locked = await _acquire_append_lock(session)
+        try:
+            session.add(entry)
+            head.sequence_number = sequence_number
+            head.last_hash = entry_hash
+            await session.flush()
+        except DBAPIError:
+            if locked and not session.is_active:
+                await session.rollback()
+                await _release_append_lock(session)
+                locked = False
+            raise
+        finally:
+            if locked and session.is_active:
+                await _release_append_lock(session)
         return entry
 
 

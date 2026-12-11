@@ -70,6 +70,7 @@ class ErrorCode(StrEnum):
     AUTH_ACCOUNT_INACTIVE = "AUTH_ACCOUNT_INACTIVE"
     AUDIT_CHAIN_BROKEN = "AUDIT_CHAIN_BROKEN"
     AUDIT_APPEND_ONLY = "AUDIT_APPEND_ONLY"
+    AUDIT_LOCK_TIMEOUT = "AUDIT_LOCK_TIMEOUT"
 
     # Step 4: bank app API keys, sessions, consent and personal information.
     BANK_API_KEY_REVOKED = "BANK_API_KEY_REVOKED"

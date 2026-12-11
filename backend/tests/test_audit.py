@@ -18,13 +18,34 @@ from app.modules.audit import verify_chain as audit_cli
 from app.modules.audit.models import AuditLog
 from app.modules.audit.sanitizer import REDACTED, sanitize_metadata
 from app.modules.audit.schema import SQLITE_AUDIT_TRIGGERS
-from app.modules.audit.service import ChainVerification, hash_of_entry, record, verify_chain
+from app.modules.audit.service import (
+    ChainVerification,
+    _is_lock_timeout,
+    _lock_timeout_error,
+    hash_of_entry,
+    record,
+    verify_chain,
+)
 from app.modules.auth.security import create_access_token
 from app.modules.auth.service import create_user, suspend_user, update_user
 
 
 def _headers(user_id: uuid.UUID, role: UserRole) -> dict[str, str]:
     return {"Authorization": f"Bearer {create_access_token(user_id, role)}"}
+
+
+def test_audit_lock_timeout_has_stable_error_code() -> None:
+    class LockTimeout:
+        sqlstate = "55P03"
+
+    from sqlalchemy.exc import DBAPIError
+
+    original = LockTimeout()
+    error = DBAPIError("statement", None, original)
+    assert _is_lock_timeout(error)
+    mapped = _lock_timeout_error()
+    assert mapped.code.value == "AUDIT_LOCK_TIMEOUT"
+    assert mapped.status_code == 503
 
 
 def test_sanitizer_removes_pii_from_metadata() -> None:
