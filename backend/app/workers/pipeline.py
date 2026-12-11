@@ -424,6 +424,10 @@ class PipelineRunner:
                         retry_stage=retry_stage,
                         state=state,
                     )
+                    # Stage result, transition and audit rows are one bounded
+                    # transaction. Do not retain the global chain lock while
+                    # moving on to another stage.
+                    await session.commit()
                     executed += 1
                 finally:
                     reset_mock_context(scenario_token)
@@ -476,6 +480,9 @@ class PipelineRunner:
             stage=stage,
             attempt_number=attempt_number,
         )
+        # Provider calls can involve remote I/O or retries. Commit all start
+        # events before entering that work so the audit lock is not held over it.
+        await session.commit()
         try:
             outcome = await stage.run(
                 StageContext(

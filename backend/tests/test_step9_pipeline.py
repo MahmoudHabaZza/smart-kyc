@@ -549,7 +549,7 @@ async def test_task_refuses_a_case_owned_by_another_bank(
     assert _stage_names(snapshot) == []
 
 
-async def test_invalid_external_thresholds_fail_loudly_without_stage_writes(
+async def test_invalid_external_thresholds_fail_loudly_after_completed_stage_is_durable(
     monkeypatch: pytest.MonkeyPatch,
     session_factory: async_sessionmaker[AsyncSession],
     seeded: dict[str, Any],
@@ -576,7 +576,7 @@ async def test_invalid_external_thresholds_fail_loudly_without_stage_writes(
     assert exc.value.code is ErrorCode.EXTERNAL_THRESHOLDS_INVALID
     snapshot = await _snapshot(session_factory, case_id)
     assert snapshot["status"] is CaseStatus.AUTOMATED_VERIFICATION_IN_PROGRESS
-    assert _stage_names(snapshot) == []
+    assert _stage_names(snapshot) == [StageType.COMPLETENESS_CHECK.value]
 
 
 async def test_automatic_defaults_are_seeded_for_new_banks(

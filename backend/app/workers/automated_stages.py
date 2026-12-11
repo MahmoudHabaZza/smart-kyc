@@ -164,6 +164,9 @@ async def _call_service(
                 "error_code": result.error_code,
             },
         )
+        # The retry event is durable before the backoff. A sleeping stage must
+        # never retain the transaction-scoped audit-chain lock.
+        await context.session.commit()
         delay = settings.external_retry_backoff_seconds * (2**retry_index)
         log.info(
             "external.retry_scheduled",

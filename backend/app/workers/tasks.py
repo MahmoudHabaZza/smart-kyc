@@ -246,6 +246,9 @@ async def _run_automated_verification(bank_id: uuid.UUID, case_id: uuid.UUID) ->
                     actor_type=AuditActorType.SYSTEM,
                     metadata={"stage": StageType.COMPLETENESS_CHECK.value},
                 )
+                # Persist the task-start event before any provider or pipeline
+                # work so its transaction-scoped audit lock is released now.
+                await session.commit()
         runner = PipelineRunner(AUTOMATED_VERIFICATION_STAGES)
         summary = await runner.run(session, bank_id=bank_id, case_id=case_id)
         with tenant_scope(bank_id):
