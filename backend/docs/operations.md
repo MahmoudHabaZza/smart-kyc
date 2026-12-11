@@ -117,3 +117,21 @@ Generate a new Ed25519 key with `python -m app.modules.signing.cli generate --ki
 | `PUT /admin/mock/blacklist-entries/{row_id}` | admin | anonymous,auditor,bank_api_key,client,reviewer |
 | `PUT /admin/mock/gov-records/{row_id}` | admin | anonymous,auditor,bank_api_key,client,reviewer |
 | `PUT /admin/users/{user_id}/password` | admin | anonymous,auditor,bank_api_key,client,reviewer |
+
+## PostgreSQL audit and pool safety
+
+Application database pools default to `DB_POOL_SIZE=10`, `DB_MAX_OVERFLOW=5`, and `DB_POOL_TIMEOUT_SECONDS=5`. The API and worker processes use the same settings; tune the combined process pool capacity against PostgreSQL `max_connections` before increasing them.
+
+Audit-chain append waits are bounded by `DB_AUDIT_LOCK_TIMEOUT_MS=3000`. A lock wait timeout returns the stable `AUDIT_LOCK_TIMEOUT` API code with HTTP 503. PostgreSQL connections set `idle_in_transaction_session_timeout` from `DB_IDLE_TRANSACTION_TIMEOUT_MS=30000`; this closes a connection left idle inside a transaction after 30 seconds. The chain-head row lock serializes transaction-level hash updates; a session advisory lock is taken immediately before the audit flush and explicitly released immediately after it. Keep external provider, Redis, and queue work outside the transaction that appends an audit entry. Pipeline stages commit their start record before provider work and commit stage results before continuing.
+
+The 13D diagnosis observed one idle-in-transaction backend holding the audit advisory lock after an audit insert and one advisory waiter. Nine other idle-in-transaction connections had last executed verification-session updates. The N=10 run failed 10/10 in 38.7 seconds. Static tracing found the automated verification task originally held its transaction across the full pipeline; upload and correction paths also appended audit entries before additional work. The exact database backend-to-request route mapping and per-process pool status were not observable from the permitted PostgreSQL fields, so the direct route identity and any concurrent pool-exhaustion contribution remain unconfirmed.
+
+### 13D rebuilt verification
+
+The single rebuilt image used pool size 10, max overflow 5, pool timeout 5 seconds, audit lock timeout 3 seconds and idle-in-transaction timeout 30 seconds. Host tests reported 588 passed and 5 PostgreSQL tests skipped; Compose tests with integration enabled reported 593 passed. The migration head remained `b14f22c9d730`.
+
+Mock-AI load results: N=1 passed in 3.986 seconds; N=2 passed with p50 7.534 seconds and p95 8.022 seconds; N=10 had 3 verified and 7 failed with `AUDIT_LOCK_TIMEOUT`, elapsed 120.057 seconds, p50 29.697 seconds and p95 120.021 seconds. One child reached the 120-second timeout. The idle-in-transaction count afterward was zero. The automated path did not meet the 10-flow under-60-second target. This measures mock providers only, not real models. The observed stable timeout failure is now confirmed; which request owns the longest lock and whether pool exhaustion contributes remain unconfirmed.
+
+The Step 11 happy signed-delivery/tamper, blacklist ID match (`automated_checks=false` in the signed payload), consent-declined and government-not-found smokes passed. The ID-origin forgery approval reached verified with manual decision source, cross-bank 404 and tipping-off assertions passing. Liveness reject, face-ambiguous resubmission and blacklist-flip-on-approve did not pass: the harness returned a child runtime failure without a safely attributable cause. The admin demo login succeeded and the throwaway admin was suspended during cleanup; bank creation later returned HTTP 500, and the earlier API-key session probe returned HTTP 400, so remaining admin-demo actions were not completed.
+
+Retention dry-run and real run each reported zero eligible documents, cases and blind indexes. The D: backup restored to a temporary database with matching counts (186 banks, 83 cases, 71 decisions, 6,531 audit logs) and valid audit-chain verification; the temporary database was dropped. The host dependency audit found no known vulnerabilities; the local project package was not indexed and could not be audited.
