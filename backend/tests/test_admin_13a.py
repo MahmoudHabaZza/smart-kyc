@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from scripts.test_secrets import Secret
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -316,7 +317,8 @@ def test_security_headers_and_authenticated_cache_policy(
     assert result.status_code == 200
     assert result.headers.get("cache-control") == "no-store"
     bank_result = api_client.get(
-        f"/bank/sessions/{uuid.uuid4()}/decision", headers={"X-API-Key": bank_api_keys["a"]}
+        f"/bank/sessions/{uuid.uuid4()}/decision",
+        headers={"X-API-Key": bank_api_keys["a"].reveal()},
     )
     assert bank_result.status_code == 404
     assert bank_result.headers.get("cache-control") == "no-store"
@@ -343,7 +345,7 @@ def test_admin_auditor_route_role_matrix_is_generated_from_inventory(
     bank_id = str(seeded["bank_a"])
     launch = api_client.post(
         "/bank/sessions",
-        headers={"X-API-Key": bank_api_keys["a"]},
+        headers={"X-API-Key": bank_api_keys["a"].reveal()},
         json={
             "client_reference": f"role-matrix-{uuid.uuid4().hex}",
             "return_url": "https://bank-a.example/return",
@@ -374,7 +376,7 @@ def test_admin_auditor_route_role_matrix_is_generated_from_inventory(
         "POST /admin/users": {
             "email": f"matrix-{uuid.uuid4().hex[:8]}@example.invalid",
             "full_name": "Matrix Reviewer",
-            "password": "Matrix-Test-Password-2026!",
+            "password": Secret("Matrix-Test-Password-2026!").reveal(),
             "role": "bank_reviewer",
             "bank_id": bank_id,
         },
@@ -392,7 +394,9 @@ def test_admin_auditor_route_role_matrix_is_generated_from_inventory(
         },
     }
     bodies["PATCH /admin/banks/{bank_id}"] = {"default_language": "en"}
-    bodies["PUT /admin/users/{user_id}/password"] = {"password": "Matrix-Reset-Password-2026!"}
+    bodies["PUT /admin/users/{user_id}/password"] = {
+        "password": Secret("Matrix-Reset-Password-2026!").reveal()
+    }
 
     def concrete(path: str) -> str:
         return (
@@ -435,7 +439,7 @@ def test_admin_auditor_route_role_matrix_is_generated_from_inventory(
         )
         credentials = {
             "client": {"Authorization": f"Bearer {client_token}"},
-            "bank_api_key": {"X-API-Key": bank_api_keys["a"]},
+            "bank_api_key": {"X-API-Key": bank_api_keys["a"].reveal()},
             "reviewer": reviewer,
             "auditor": auditor,
             "admin": admin,

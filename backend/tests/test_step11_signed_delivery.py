@@ -942,7 +942,7 @@ async def test_bank_pull_returns_a_verifiable_signed_decision(
     _case_id, session_id, decision_id = await _signed_case(session_factory, seeded["bank_a"])
 
     response = api_client.get(
-        f"/bank/sessions/{session_id}/decision", headers=_bank_headers(bank_api_keys["a"])
+        f"/bank/sessions/{session_id}/decision", headers=_bank_headers(bank_api_keys["a"].reveal())
     )
     assert response.status_code == 200, response.text
     body = response.json()
@@ -968,7 +968,7 @@ async def test_bank_pull_returns_a_verifiable_signed_decision(
     assert AuditAction.DECISION_PULLED_BY_BANK.value in actions
 
     other = api_client.get(
-        f"/bank/sessions/{session_id}/decision", headers=_bank_headers(bank_api_keys["b"])
+        f"/bank/sessions/{session_id}/decision", headers=_bank_headers(bank_api_keys["b"].reveal())
     )
     assert other.status_code == 404
     assert other.json()["error"]["code"] == ErrorCode.DECISION_NOT_AVAILABLE.value
@@ -1002,7 +1002,8 @@ async def test_bank_pull_states_have_no_payload_or_signature(
                 await session.commit()
 
     response = api_client.get(
-        f"/bank/sessions/{case.session_id}/decision", headers=_bank_headers(bank_api_keys["a"])
+        f"/bank/sessions/{case.session_id}/decision",
+        headers=_bank_headers(bank_api_keys["a"].reveal()),
     )
     assert response.status_code == 200, response.text
     assert response.json() == {"state": state, "session_id": str(case.session_id)}
@@ -1023,7 +1024,7 @@ async def test_bank_pull_hides_expired_decisions(
         lambda _payload: datetime.now(UTC) - timedelta(seconds=1),
     )
     response = api_client.get(
-        f"/bank/sessions/{session_id}/decision", headers=_bank_headers(bank_api_keys["a"])
+        f"/bank/sessions/{session_id}/decision", headers=_bank_headers(bank_api_keys["a"].reveal())
     )
     assert response.status_code == 404
     assert response.json()["error"]["code"] == ErrorCode.DECISION_NOT_AVAILABLE.value
@@ -1039,7 +1040,7 @@ async def test_consent_decline_signs_cancellation_and_redirects_safely(
     created = api_client.post(
         "/bank/sessions",
         json={"client_reference": "step11a-decline", "return_url": _RETURN_URL},
-        headers=_bank_headers(bank_api_keys["a"]),
+        headers=_bank_headers(bank_api_keys["a"].reveal()),
     )
     assert created.status_code == 200, created.text
     session_id = created.json()["session_id"]

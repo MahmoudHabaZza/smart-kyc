@@ -537,7 +537,7 @@ def test_verified_client_payload_has_no_scoring_disclosure(
     seeded: dict[str, Any],
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    token, case_id = _case_via_api(api_client, bank_api_keys["a"])
+    token, case_id = _case_via_api(api_client, bank_api_keys["a"].reveal())
 
     async def _mark_verified() -> None:
         async with session_factory() as session:

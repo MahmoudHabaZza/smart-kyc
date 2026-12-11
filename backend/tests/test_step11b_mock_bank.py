@@ -399,7 +399,7 @@ async def test_e2e_consent_decline_is_delivered_and_verified_by_the_mock_bank(
     created = api_client.post(
         "/bank/sessions",
         json={"client_reference": reference, "return_url": "https://bank-a.example/return"},
-        headers={"X-API-Key": bank_api_keys["a"]},
+        headers={"X-API-Key": bank_api_keys["a"].reveal()},
     )
     assert created.status_code == 200, created.text
     session_id = created.json()["session_id"]
@@ -438,7 +438,7 @@ async def test_e2e_consent_decline_is_delivered_and_verified_by_the_mock_bank(
             assert delivery.attempts == 1
 
     pulled = api_client.get(
-        f"/bank/sessions/{session_id}/decision", headers={"X-API-Key": bank_api_keys["a"]}
+        f"/bank/sessions/{session_id}/decision", headers={"X-API-Key": bank_api_keys["a"].reveal()}
     )
     assert pulled.status_code == 200, pulled.text
     bank_body = pulled.json()
@@ -485,7 +485,7 @@ async def test_e2e_signed_webhook_and_tenant_scoped_pull_agree(
     created = api_client.post(
         "/bank/sessions",
         json={"client_reference": reference, "return_url": "https://bank-a.example/return"},
-        headers={"X-API-Key": bank_api_keys["a"]},
+        headers={"X-API-Key": bank_api_keys["a"].reveal()},
     )
     assert created.status_code == 200, created.text
     session_id = uuid.UUID(created.json()["session_id"])
@@ -513,7 +513,7 @@ async def test_e2e_signed_webhook_and_tenant_scoped_pull_agree(
     assert await delivery_service.deliver_one(delivery_id) is True
 
     pulled = api_client.get(
-        f"/bank/sessions/{session_id}/decision", headers={"X-API-Key": bank_api_keys["a"]}
+        f"/bank/sessions/{session_id}/decision", headers={"X-API-Key": bank_api_keys["a"].reveal()}
     )
     assert pulled.status_code == 200, pulled.text
     bank_body = pulled.json()
@@ -532,6 +532,6 @@ async def test_e2e_signed_webhook_and_tenant_scoped_pull_agree(
         assert forbidden not in received["canonical_json"]
 
     other_bank = api_client.get(
-        f"/bank/sessions/{session_id}/decision", headers={"X-API-Key": bank_api_keys["b"]}
+        f"/bank/sessions/{session_id}/decision", headers={"X-API-Key": bank_api_keys["b"].reveal()}
     )
     assert other_bank.status_code == 404

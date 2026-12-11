@@ -9,6 +9,7 @@ from typing import Any
 import jwt
 from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.testclient import TestClient
+from scripts.test_secrets import Secret
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -48,7 +49,7 @@ def test_login_returns_token_and_me_reads_identity_from_db(
 ) -> None:
     response = api_client.post(
         "/auth/login",
-        json={"email": seeded["admin_email"], "password": seeded["password"]},
+        json={"email": seeded["admin_email"], "password": seeded["password"].reveal()},
     )
 
     assert response.status_code == 200
@@ -74,11 +75,11 @@ def test_wrong_password_and_unknown_email_share_a_generic_error(
 ) -> None:
     wrong_password = api_client.post(
         "/auth/login",
-        json={"email": seeded["admin_email"], "password": "not-the-password"},
+        json={"email": seeded["admin_email"], "password": Secret("not-the-password").reveal()},
     )
     unknown_email = api_client.post(
         "/auth/login",
-        json={"email": "nobody@example.com", "password": "not-the-password"},
+        json={"email": "nobody@example.com", "password": Secret("not-the-password").reveal()},
     )
 
     for response in (wrong_password, unknown_email):
@@ -93,7 +94,7 @@ def test_wrong_password_and_unknown_email_share_a_generic_error(
 def test_repeated_failures_trigger_a_temporary_lockout(
     api_client: TestClient, seeded: dict[str, Any]
 ) -> None:
-    credentials = {"email": seeded["admin_email"], "password": "wrong"}
+    credentials = {"email": seeded["admin_email"], "password": Secret("wrong").reveal()}
 
     responses = [api_client.post("/auth/login", json=credentials) for _ in range(5)]
 
@@ -102,7 +103,7 @@ def test_repeated_failures_trigger_a_temporary_lockout(
 
     correct = api_client.post(
         "/auth/login",
-        json={"email": seeded["admin_email"], "password": seeded["password"]},
+        json={"email": seeded["admin_email"], "password": seeded["password"].reveal()},
     )
     assert correct.status_code == 429
 
@@ -112,14 +113,14 @@ def test_suspended_user_and_suspended_bank_are_rejected(
 ) -> None:
     suspended_login = api_client.post(
         "/auth/login",
-        json={"email": seeded["suspended_user_email"], "password": seeded["password"]},
+        json={"email": seeded["suspended_user_email"], "password": seeded["password"].reveal()},
     )
     assert suspended_login.status_code == 401
     assert suspended_login.json()["error"]["code"] == ErrorCode.AUTH_INVALID_CREDENTIALS.value
 
     bank_login = api_client.post(
         "/auth/login",
-        json={"email": suspended_bank_context["email"], "password": seeded["password"]},
+        json={"email": suspended_bank_context["email"], "password": seeded["password"].reveal()},
     )
     assert bank_login.status_code == 401
     assert bank_login.json()["error"]["code"] == ErrorCode.AUTH_INVALID_CREDENTIALS.value

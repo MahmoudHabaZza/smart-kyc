@@ -162,7 +162,7 @@ async def test_api_key_auth_valid_wrong_revoked_and_suspended_bank(
     seeded: dict[str, Any],
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    valid = _start_session(api_client, bank_api_keys["a"], "auth-valid")
+    valid = _start_session(api_client, bank_api_keys["a"].reveal(), "auth-valid")
     assert valid["status"] == SessionStatus.INITIATED.value
 
     wrong = api_client.post(
@@ -224,7 +224,7 @@ async def test_failed_api_key_use_is_audited_without_secrets(
     response = api_client.post(
         "/bank/sessions",
         json={"client_reference": "audit-fail", "return_url": _REDIRECT_A},
-        headers=_bank_headers(bank_api_keys["a"][:16] + "tampered"),
+        headers=_bank_headers(bank_api_keys["a"].reveal()[:16] + "tampered"),
     )
     assert response.status_code == 401
 
@@ -240,7 +240,7 @@ async def test_failed_api_key_use_is_audited_without_secrets(
                 .all()
             )
     assert len(rows) == 1
-    assert bank_api_keys["a"] not in json.dumps(rows[0].event_metadata)
+    assert bank_api_keys["a"].reveal() not in json.dumps(rows[0].event_metadata)
     assert rows[0].actor_type is AuditActorType.BANK_APP
 
 
@@ -266,8 +266,8 @@ async def test_api_key_rotation_revokes_the_old_key(
 async def test_idempotent_session_creation_invalidates_the_previous_token(
     api_client: TestClient, bank_api_keys: dict[str, str]
 ) -> None:
-    first = _start_session(api_client, bank_api_keys["a"], "idempotent-ref")
-    second = _start_session(api_client, bank_api_keys["a"], "idempotent-ref")
+    first = _start_session(api_client, bank_api_keys["a"].reveal(), "idempotent-ref")
+    second = _start_session(api_client, bank_api_keys["a"].reveal(), "idempotent-ref")
 
     assert second["session_id"] == first["session_id"]
     assert second["reused"] is True
@@ -318,7 +318,7 @@ async def test_expired_launch_token_is_rejected_and_audited(
     bank_api_keys: dict[str, str],
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    created = _start_session(api_client, bank_api_keys["a"], "expired-token")
+    created = _start_session(api_client, bank_api_keys["a"].reveal(), "expired-token")
     async with session_factory() as session:
         with platform_scope():
             entity = await session.get(VerificationSession, uuid.UUID(created["session_id"]))
@@ -352,7 +352,7 @@ async def test_return_url_must_match_the_bank_allow_list(
     response = api_client.post(
         "/bank/sessions",
         json={"client_reference": "open-redirect", "return_url": "https://evil.example/steal"},
-        headers=_bank_headers(bank_api_keys["a"]),
+        headers=_bank_headers(bank_api_keys["a"].reveal()),
     )
     assert response.status_code == 400
     assert response.json()["error"]["code"] == ErrorCode.REDIRECT_URL_NOT_ALLOWED.value
@@ -361,7 +361,7 @@ async def test_return_url_must_match_the_bank_allow_list(
 async def test_client_jwt_and_platform_jwt_cannot_cross_endpoint_boundaries(
     api_client: TestClient, bank_api_keys: dict[str, str], seeded: dict[str, Any]
 ) -> None:
-    created = _start_session(api_client, bank_api_keys["a"], "jwt-boundaries")
+    created = _start_session(api_client, bank_api_keys["a"].reveal(), "jwt-boundaries")
     client_token = _redeem(api_client, created["launch_token"])
 
     platform_endpoint = api_client.get("/auth/me", headers=_client_headers(client_token))
@@ -385,8 +385,10 @@ async def test_tenant_isolation_across_two_banks(
     session_factory: async_sessionmaker[AsyncSession],
     seeded: dict[str, Any],
 ) -> None:
-    session_a = _start_session(api_client, bank_api_keys["a"], "tenant-a")
-    session_b = _start_session(api_client, bank_api_keys["b"], "tenant-b", return_url=_REDIRECT_B)
+    session_a = _start_session(api_client, bank_api_keys["a"].reveal(), "tenant-a")
+    session_b = _start_session(
+        api_client, bank_api_keys["b"].reveal(), "tenant-b", return_url=_REDIRECT_B
+    )
     token_a = _redeem(api_client, session_a["launch_token"])
     token_b = _redeem(api_client, session_b["launch_token"])
     _accepted_consent(api_client, token_a)
@@ -420,7 +422,7 @@ async def test_consent_accepted_is_idempotent_and_cannot_be_flipped(
     bank_api_keys: dict[str, str],
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    created = _start_session(api_client, bank_api_keys["a"], "consent-accepted")
+    created = _start_session(api_client, bank_api_keys["a"].reveal(), "consent-accepted")
     token = _redeem(api_client, created["launch_token"])
 
     notice = api_client.get("/client/consent-notice", params={"lang": "ar"})
@@ -466,7 +468,7 @@ async def test_consent_accepted_is_idempotent_and_cannot_be_flipped(
 async def test_consent_declined_returns_to_bank_and_cannot_be_flipped(
     api_client: TestClient, bank_api_keys: dict[str, str]
 ) -> None:
-    created = _start_session(api_client, bank_api_keys["a"], "consent-declined")
+    created = _start_session(api_client, bank_api_keys["a"].reveal(), "consent-declined")
     token = _redeem(api_client, created["launch_token"])
 
     declined = _consent(client=api_client, token=token, decision="declined")
@@ -489,7 +491,7 @@ async def test_consent_declined_returns_to_bank_and_cannot_be_flipped(
 async def test_personal_info_validation_correction_loop_and_masked_id(
     api_client: TestClient, bank_api_keys: dict[str, str]
 ) -> None:
-    created = _start_session(api_client, bank_api_keys["a"], "personal-correction")
+    created = _start_session(api_client, bank_api_keys["a"].reveal(), "personal-correction")
     token = _redeem(api_client, created["launch_token"])
     _accepted_consent(api_client, token)
 
@@ -521,7 +523,7 @@ async def test_personal_info_is_encrypted_at_rest_and_absent_from_audit(
     bank_api_keys: dict[str, str],
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    created = _start_session(api_client, bank_api_keys["a"], "personal-encryption")
+    created = _start_session(api_client, bank_api_keys["a"].reveal(), "personal-encryption")
     token = _redeem(api_client, created["launch_token"])
     _accepted_consent(api_client, token)
     response = _personal_info(api_client, token)
@@ -565,7 +567,7 @@ async def test_personal_info_is_encrypted_at_rest_and_absent_from_audit(
 async def test_personal_info_cannot_be_submitted_twice(
     api_client: TestClient, bank_api_keys: dict[str, str]
 ) -> None:
-    created = _start_session(api_client, bank_api_keys["a"], "personal-twice")
+    created = _start_session(api_client, bank_api_keys["a"].reveal(), "personal-twice")
     token = _redeem(api_client, created["launch_token"])
     _accepted_consent(api_client, token)
     assert _personal_info(api_client, token).status_code == 200
@@ -584,7 +586,7 @@ async def test_national_id_attempt_limit_creates_only_a_signed_pre_case_rejectio
     settings = get_settings()
     await _seed_cases(session_factory, seeded["bank_a"], _VALID_ID, settings.national_id_max_cases)
 
-    created = _start_session(api_client, bank_api_keys["a"], "personal-limit")
+    created = _start_session(api_client, bank_api_keys["a"].reveal(), "personal-limit")
     token = _redeem(api_client, created["launch_token"])
     _accepted_consent(api_client, token)
     rejected = _personal_info(api_client, token)
@@ -634,12 +636,14 @@ async def test_national_id_attempt_limit_is_scoped_to_the_active_bank(
     settings = get_settings()
     await _seed_cases(session_factory, seeded["bank_a"], _VALID_ID, settings.national_id_max_cases)
 
-    exhausted = _start_session(api_client, bank_api_keys["a"], "limit-bank-a")
+    exhausted = _start_session(api_client, bank_api_keys["a"].reveal(), "limit-bank-a")
     exhausted_token = _redeem(api_client, exhausted["launch_token"])
     _accepted_consent(api_client, exhausted_token)
     assert _personal_info(api_client, exhausted_token).status_code == 409
 
-    fresh = _start_session(api_client, bank_api_keys["b"], "limit-bank-b", return_url=_REDIRECT_B)
+    fresh = _start_session(
+        api_client, bank_api_keys["b"].reveal(), "limit-bank-b", return_url=_REDIRECT_B
+    )
     fresh_token = _redeem(api_client, fresh["launch_token"])
     _accepted_consent(api_client, fresh_token)
     created = _personal_info(api_client, fresh_token)
@@ -675,7 +679,7 @@ async def test_lazy_expiry_blocks_client_requests(
     bank_api_keys: dict[str, str],
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    created = _start_session(api_client, bank_api_keys["a"], "lazy-expiry")
+    created = _start_session(api_client, bank_api_keys["a"].reveal(), "lazy-expiry")
     token = _redeem(api_client, created["launch_token"])
     async with session_factory() as session:
         with platform_scope():
@@ -710,7 +714,7 @@ async def test_periodic_task_expires_stale_sessions(
     bank_api_keys: dict[str, str],
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    created = _start_session(api_client, bank_api_keys["a"], "task-expiry")
+    created = _start_session(api_client, bank_api_keys["a"].reveal(), "task-expiry")
     async with session_factory() as session:
         with platform_scope():
             entity = await session.get(VerificationSession, uuid.UUID(created["session_id"]))
@@ -734,7 +738,7 @@ async def test_client_token_can_be_minted_only_by_the_client_flow(
     api_client: TestClient, bank_api_keys: dict[str, str]
 ) -> None:
     """A hand-minted client JWT still needs a real, redeemed session row."""
-    created = _start_session(api_client, bank_api_keys["a"], "crafted-token")
+    created = _start_session(api_client, bank_api_keys["a"].reveal(), "crafted-token")
     forged = create_client_token(uuid.UUID(created["session_id"]))
     response = api_client.get("/client/session", headers=_client_headers(forged))
     assert response.status_code == 200

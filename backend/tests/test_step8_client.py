@@ -178,7 +178,7 @@ async def test_biometric_start_is_idempotent_and_requires_id_pass(
     session_factory: async_sessionmaker[AsyncSession],
     document_store: EncryptedFileStore,
 ) -> None:
-    token, case_id = _case_via_api(api_client, bank_api_keys["a"])
+    token, case_id = _case_via_api(api_client, bank_api_keys["a"].reveal())
     denied = _start(api_client, token)
     assert denied.status_code == 409
     assert denied.json()["error"]["code"] == ErrorCode.ID_VERIFICATION_REQUIRED.value
@@ -218,7 +218,7 @@ async def test_selfie_upload_encrypts_version_and_reports_only_progress(
     document_store: EncryptedFileStore,
     dispatched_biometric_verifications: list[tuple[uuid.UUID, uuid.UUID]],
 ) -> None:
-    token, case_id = _case_via_api(api_client, bank_api_keys["a"])
+    token, case_id = _case_via_api(api_client, bank_api_keys["a"].reveal())
     await _prepare_biometric_case(session_factory, document_store, seeded["bank_a"], case_id)
     assert _start(api_client, token).status_code == 200
 
@@ -282,7 +282,7 @@ async def test_three_invalid_selfies_reject_case_without_signature(
     session_factory: async_sessionmaker[AsyncSession],
     document_store: EncryptedFileStore,
 ) -> None:
-    token, case_id = _case_via_api(api_client, bank_api_keys["a"])
+    token, case_id = _case_via_api(api_client, bank_api_keys["a"].reveal())
     await _prepare_biometric_case(session_factory, document_store, seeded["bank_a"], case_id)
     assert _start(api_client, token).status_code == 200
 
@@ -328,7 +328,7 @@ async def test_biometric_start_rejects_ineligible_sessions_and_cases(
     def _case(governorate: int) -> tuple[str, uuid.UUID]:
         return _case_via_api(
             api_client,
-            bank_api_keys["a"],
+            bank_api_keys["a"].reveal(),
             national_id=_national_id(governorate),
         )
 
@@ -420,7 +420,7 @@ async def test_selfie_upload_hardening_records_stable_reason(
     for key, value in overrides.items():
         monkeypatch.setattr(get_settings(), key, value)
     token, case_id = _case_via_api(
-        api_client, bank_api_keys["a"], national_id=_national_id(governorate)
+        api_client, bank_api_keys["a"].reveal(), national_id=_national_id(governorate)
     )
     await _prepare_biometric_case(session_factory, document_store, seeded["bank_a"], case_id)
     assert _start(api_client, token).status_code == 200
@@ -471,7 +471,9 @@ async def test_selfie_upload_rate_limited_per_session_and_ip(
 ) -> None:
     """Rate-limited requests never reach the upload counter or encrypted store."""
     monkeypatch.setattr(get_settings(), "selfie_upload_max_requests", 1)
-    token, case_id = _case_via_api(api_client, bank_api_keys["a"], national_id=_national_id(11))
+    token, case_id = _case_via_api(
+        api_client, bank_api_keys["a"].reveal(), national_id=_national_id(11)
+    )
     await _prepare_biometric_case(session_factory, document_store, seeded["bank_a"], case_id)
     assert _start(api_client, token).status_code == 200
 
@@ -510,7 +512,9 @@ async def test_selfie_equals_active_id_image_is_flag_only(
     """An exact ID-image match is reported but does not reject or auto-pass."""
     source = _png_bytes((610, 610))
     normalised = await _normalised_selfie(source)
-    token, case_id = _case_via_api(api_client, bank_api_keys["a"], national_id=_national_id(12))
+    token, case_id = _case_via_api(
+        api_client, bank_api_keys["a"].reveal(), national_id=_national_id(12)
+    )
     await _prepare_biometric_case(
         session_factory,
         document_store,

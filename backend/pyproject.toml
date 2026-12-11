@@ -53,7 +53,7 @@ include = ["app", "mock_bank", "alembic", "README.md", "pyproject.toml"]
 minversion = "8.0"
 testpaths = ["tests"]
 asyncio_mode = "auto"
-addopts = "-ra --strict-markers --strict-config --timeout=120"
+addopts = "-ra --strict-markers --strict-config --timeout=120 --tb=short"
 markers = ["integration: requires the Compose PostgreSQL database"]
 asyncio_default_fixture_loop_scope = "function"
 

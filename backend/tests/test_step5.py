@@ -115,7 +115,7 @@ def test_valid_upload_persists_encrypted_document_progress_and_audit(
     document_store: EncryptedFileStore,
 ) -> None:
     """A valid PNG is stored encrypted, marked in progress and reported safely."""
-    token, case_id = _case_via_api(api_client, bank_api_keys["a"], "step5-valid")
+    token, case_id = _case_via_api(api_client, bank_api_keys["a"].reveal(), "step5-valid")
     image = _png_bytes()
 
     response = api_client.post(
@@ -154,7 +154,7 @@ def test_second_upload_is_rejected_until_resubmission_is_requested(
     api_client: TestClient, bank_api_keys: dict[str, str]
 ) -> None:
     """Only ready/resubmission cases accept uploads."""
-    token, _ = _case_via_api(api_client, bank_api_keys["a"], "step5-status")
+    token, _ = _case_via_api(api_client, bank_api_keys["a"].reveal(), "step5-status")
     first = api_client.post(
         "/client/id-document", files=_files(_png_bytes()), headers=_client_headers(token)
     )
@@ -174,7 +174,7 @@ async def test_new_upload_supersedes_the_previous_document(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """The latest Active document wins; the previous version is Superseded."""
-    token, case_id = _case_via_api(api_client, bank_api_keys["a"], "step5-supersede")
+    token, case_id = _case_via_api(api_client, bank_api_keys["a"].reveal(), "step5-supersede")
     first = api_client.post(
         "/client/id-document", files=_files(_png_bytes()), headers=_client_headers(token)
     )
@@ -217,15 +217,17 @@ def test_duplicate_hash_is_per_bank_not_cross_bank(
 ) -> None:
     """A reused image is flagged only for another case of the same bank."""
     image = _png_bytes()
-    token_a1, _ = _case_via_api(api_client, bank_api_keys["a"], "step5-dup-a1")
+    token_a1, _ = _case_via_api(api_client, bank_api_keys["a"].reveal(), "step5-dup-a1")
     token_a2, _ = _case_via_api(
         api_client,
-        bank_api_keys["a"],
+        bank_api_keys["a"].reveal(),
         "step5-dup-a2",
         national_id=_OTHER_ID,
         gender="female",
     )
-    token_b, _ = _case_via_api(api_client, bank_api_keys["b"], "step5-dup-b", bank_code="b")
+    token_b, _ = _case_via_api(
+        api_client, bank_api_keys["b"].reveal(), "step5-dup-b", bank_code="b"
+    )
 
     first = api_client.post(
         "/client/id-document", files=_files(image), headers=_client_headers(token_a1)
@@ -251,7 +253,7 @@ async def test_third_invalid_upload_rejects_case_and_stores_signed_decision(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """Invalid uploads consume retries; the third rejects and ends the session."""
-    token, case_id = _case_via_api(api_client, bank_api_keys["a"], "step5-invalid")
+    token, case_id = _case_via_api(api_client, bank_api_keys["a"].reveal(), "step5-invalid")
     invalid = b"not-an-image-at-all"
 
     for attempt in range(3):
@@ -293,7 +295,7 @@ def test_progress_exposes_last_error_codes_and_isolated_counters(
     api_client: TestClient, bank_api_keys: dict[str, str]
 ) -> None:
     """Only stable reason codes appear; other stages keep all attempts."""
-    token, _ = _case_via_api(api_client, bank_api_keys["a"], "step5-progress")
+    token, _ = _case_via_api(api_client, bank_api_keys["a"].reveal(), "step5-progress")
     invalid = api_client.post(
         "/client/id-document", files=_files(b"bad"), headers=_client_headers(token)
     )
@@ -314,7 +316,7 @@ def test_upload_is_rate_limited_per_session_and_ip(
 ) -> None:
     """Redis rate limiting is separate from the file_upload retry counter."""
     monkeypatch.setattr(get_settings(), "id_upload_max_requests", 1)
-    token, _ = _case_via_api(api_client, bank_api_keys["a"], "step5-rate")
+    token, _ = _case_via_api(api_client, bank_api_keys["a"].reveal(), "step5-rate")
     first = api_client.post(
         "/client/id-document", files=_files(_png_bytes()), headers=_client_headers(token)
     )
@@ -412,7 +414,7 @@ async def test_audit_metadata_has_no_filename_or_pii(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """Upload audit entries contain identifiers and codes only."""
-    token, _ = _case_via_api(api_client, bank_api_keys["a"], "step5-audit")
+    token, _ = _case_via_api(api_client, bank_api_keys["a"].reveal(), "step5-audit")
     response = api_client.post(
         "/client/id-document",
         files=_files(_png_bytes(), name=_SECRET_FILENAME),

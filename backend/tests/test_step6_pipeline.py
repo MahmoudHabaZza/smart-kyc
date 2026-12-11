@@ -471,7 +471,7 @@ async def test_stage_crash_writes_error_result_and_fails_safe(
     assert rows[0].indicators["outcome.reason_code"] == AI_PROCESSING_FAILURE
 
 
-async def test_infrastructure_outcome_rolls_back_stage_writes(
+async def test_infrastructure_outcome_keeps_only_durable_stage_start_audit(
     session_factory: async_sessionmaker[AsyncSession], seeded: dict[str, Any]
 ) -> None:
     async def infra(_context: StageContext) -> StageOutcome:
@@ -485,7 +485,8 @@ async def test_infrastructure_outcome_rolls_back_stage_writes(
     assert exc_info.value.stage is StageType.IMAGE_QUALITY
     assert exc_info.value.component is AIComponent.IMAGE_QUALITY
     assert await _stage_rows(session_factory, case.id) == []
-    assert await _audit_rows(session_factory, case.id) == []
+    audit_rows = await _audit_rows(session_factory, case.id)
+    assert [row.action for row in audit_rows] == [AuditAction.AI_STAGE_STARTED.value]
 
 
 async def test_final_infrastructure_fail_safe_records_ai_processing_failure(
@@ -717,7 +718,7 @@ def test_upload_dispatches_after_commit_with_ids_only(
     dispatched_id_verifications: list[tuple[uuid.UUID, uuid.UUID]],
     seeded: dict[str, Any],
 ) -> None:
-    token, case_id = _case_via_api(api_client, bank_api_keys["a"], "step6-dispatch")
+    token, case_id = _case_via_api(api_client, bank_api_keys["a"].reveal(), "step6-dispatch")
     response = api_client.post(
         "/client/id-document",
         files=_files(_png_bytes()),

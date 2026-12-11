@@ -51,6 +51,7 @@ os.environ.update(_TEST_ENVIRONMENT)
 
 import pytest
 from fastapi.testclient import TestClient
+from scripts.test_secrets import Secret
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -76,7 +77,7 @@ from app.storage.deps import get_document_store
 from app.storage.local import LocalFileSystemStorage
 from app.storage.service import EncryptedFileStore
 
-TEST_PASSWORD = "Testing123!"
+TEST_PASSWORD = Secret("test-only-password")
 _TEST_PASSWORD_HASH = hash_password(TEST_PASSWORD)
 
 
@@ -354,7 +355,7 @@ async def bank_api_keys(
             _, key_a = await create_api_key(session, bank_id=seeded["bank_a"], label="bank-a")
             _, key_b = await create_api_key(session, bank_id=seeded["bank_b"], label="bank-b")
             await session.commit()
-    return {"a": key_a, "b": key_b}
+    return {"a": Secret(key_a), "b": Secret(key_b)}
 
 
 @pytest.fixture

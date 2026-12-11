@@ -85,7 +85,7 @@ async def test_complete_client_flow_logs_do_not_contain_pii_or_secrets(
 
     created = api_client.post(
         "/bank/sessions",
-        headers={"X-API-Key": bank_api_keys["a"]},
+        headers={"X-API-Key": bank_api_keys["a"].reveal()},
         json={
             "client_reference": reference,
             "return_url": "https://bank-a.example/return",
@@ -166,7 +166,7 @@ async def test_complete_client_flow_logs_do_not_contain_pii_or_secrets(
         _VALID_ID,
         _NAME,
         _ADDRESS,
-        bank_api_keys["a"],
+        bank_api_keys["a"].reveal(),
         created.json()["launch_token"],
         access_token,
         signature_b64,

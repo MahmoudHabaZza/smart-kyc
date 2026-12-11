@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from scripts.test_secrets import Secret
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
@@ -38,13 +39,14 @@ _DEPLOYMENT_SECRETS: dict[str, str] = {
     "ENCRYPTION_KEYS": '{"v1":"deployment-encryption-key"}',
     "ENCRYPTION_ACTIVE_KEY_VERSION": "v1",
     "BLIND_INDEX_KEY": "deployment-blind-index-key",
-    "AUDIT_HMAC_KEY": "deployment-audit-hmac-key",
+    "AUDIT_HMAC_KEY": Secret("deployment-audit-hmac-key").reveal(),
     "STORAGE_MASTER_KEYS": '{"v1":"deployment-storage-master-key"}',
     "STORAGE_ACTIVE_KEY_VERSION": "v1",
-    "JWT_SECRET_KEY": "deployment-jwt-secret",
+    "JWT_SECRET_KEY": Secret("deployment-jwt-secret").reveal(),
     "SIGNING_KEYS": (
-        '{"sk-deployment-1":"SOwveEZn19lGk4irvvPnUpOu2_AvahTB9XqpY6O7-xI",'
-        '"sk-deployment-2":"LJxlJdZVIt9aCumw3dY8s3np6NbQqXnVXAKvsDQufWg"}'
+        Secret(
+            '{"sk-deployment-1":"SOwveEZn19lGk4irvvPnUpOu2_AvahTB9XqpY6O7-xI","sk-deployment-2":"LJxlJdZVIt9aCumw3dY8s3np6NbQqXnVXAKvsDQufWg"}'
+        ).reveal()
     ),
     "SIGNING_ACTIVE_KID": "sk-deployment-1",
     "CORS_ALLOWED_ORIGINS": '["https://app.example.com"]',

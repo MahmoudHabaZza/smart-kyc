@@ -318,7 +318,7 @@ async def test_scenario_stops_at_the_first_non_passed_gate(
     if scenario is MockScenario.TIMEOUT:
         monkeypatch.setattr(get_settings(), "ai_call_timeout_seconds", 0.05)
     _patch_task(monkeypatch, session_factory, document_store)
-    token, case_id = _case_via_api(api_client, bank_api_keys["a"])
+    token, case_id = _case_via_api(api_client, bank_api_keys["a"].reveal())
     await _set_scenario(session_factory, bank_id, case_id, scenario)
     upload = _upload(api_client, token)
     assert upload.status_code == 200, upload.text
@@ -355,7 +355,7 @@ async def test_happy_path_encrypts_ocr_snapshot_and_portrait_crop(
     """OCR values and portrait bytes are encrypted; progress has neither."""
     bank_id = seeded["bank_a"]
     _patch_task(monkeypatch, session_factory, document_store)
-    token, case_id = _case_via_api(api_client, bank_api_keys["a"])
+    token, case_id = _case_via_api(api_client, bank_api_keys["a"].reveal())
     assert _upload(api_client, token).status_code == 200
     assert await _run_pipeline(bank_id, case_id) == CaseStatus.ID_VERIFICATION_PASSED.value
 
@@ -413,7 +413,7 @@ async def test_data_comparison_consumes_its_own_retry_and_fails_safe(
     """Three persistent mismatches reach manual review, never REJECTED."""
     bank_id = seeded["bank_a"]
     _patch_task(monkeypatch, session_factory, document_store)
-    token, case_id = _case_via_api(api_client, bank_api_keys["a"])
+    token, case_id = _case_via_api(api_client, bank_api_keys["a"].reveal())
     await _set_scenario(session_factory, bank_id, case_id, MockScenario.OCR_MISMATCH)
     assert _upload(api_client, token).status_code == 200
 
@@ -467,7 +467,7 @@ async def test_correction_endpoint_reencrypts_history_and_redispatchs(
     """A correction preserves OCR and resumes at data comparison only."""
     bank_id = seeded["bank_a"]
     _patch_task(monkeypatch, session_factory, document_store)
-    token, case_id = _case_via_api(api_client, bank_api_keys["a"])
+    token, case_id = _case_via_api(api_client, bank_api_keys["a"].reveal())
     await _set_scenario(session_factory, bank_id, case_id, MockScenario.OCR_MISMATCH)
     assert _upload(api_client, token).status_code == 200
     assert await _run_pipeline(bank_id, case_id) == CaseStatus.RESUBMISSION_REQUIRED.value
@@ -613,7 +613,7 @@ async def test_correction_requires_resubmission_and_full_validation(
     bank_api_keys: dict[str, str],
 ) -> None:
     """The endpoint reuses the same field checks and status guard as onboarding."""
-    token, _ = _case_via_api(api_client, bank_api_keys["a"])
+    token, _ = _case_via_api(api_client, bank_api_keys["a"].reveal())
     early = api_client.post(
         "/client/personal-info/correction",
         json=_personal_payload(),
@@ -648,7 +648,7 @@ async def test_upload_cap_counts_invalid_attempts_and_refuses_the_next_one(
     """Every attempt reaching the service counts, including invalid images."""
     bank_id = seeded["bank_a"]
     monkeypatch.setattr(get_settings(), "max_total_id_uploads", 2)
-    token, case_id = _case_via_api(api_client, bank_api_keys["a"])
+    token, case_id = _case_via_api(api_client, bank_api_keys["a"].reveal())
 
     invalid = _upload(api_client, token, b"not-an-image")
     assert invalid.status_code == 400
@@ -687,7 +687,7 @@ async def test_rate_limited_uploads_never_reach_the_upload_counter(
     """429 responses are excluded from the persistent upload cap."""
     bank_id = seeded["bank_a"]
     monkeypatch.setattr(get_settings(), "id_upload_max_requests", 1)
-    token, case_id = _case_via_api(api_client, bank_api_keys["a"])
+    token, case_id = _case_via_api(api_client, bank_api_keys["a"].reveal())
 
     first = _upload(api_client, token, b"not-an-image")
     assert first.status_code == 400
@@ -717,8 +717,8 @@ async def test_id_thresholds_are_loaded_per_bank(
             config.id_thresholds = {**config.id_thresholds, "image_blur_min": 0.99}
             await session.commit()
 
-    token_a, case_a = _case_via_api(api_client, bank_api_keys["a"])
-    token_b, case_b = _case_via_api(api_client, bank_api_keys["b"], bank_code="b")
+    token_a, case_a = _case_via_api(api_client, bank_api_keys["a"].reveal())
+    token_b, case_b = _case_via_api(api_client, bank_api_keys["b"].reveal(), bank_code="b")
     assert _upload(api_client, token_a).status_code == 200
     assert _upload(api_client, token_b).status_code == 200
 
@@ -740,7 +740,7 @@ def test_celery_task_executes_the_pipeline_directly(
 ) -> None:
     """Calling the Celery task object in-process runs the registered stages."""
     _patch_task(monkeypatch, session_factory, document_store)
-    token, case_id = _case_via_api(api_client, bank_api_keys["a"])
+    token, case_id = _case_via_api(api_client, bank_api_keys["a"].reveal())
     assert _upload(api_client, token).status_code == 200
 
     result = tasks.run_id_verification(str(seeded["bank_a"]), str(case_id))

@@ -203,7 +203,7 @@ async def test_retention_dry_run_real_idempotency_storage_and_decision_preservat
 
     pull = api_client.get(
         f"/bank/sessions/{case.session_id}/decision",
-        headers={"X-API-Key": bank_api_keys["a"]},
+        headers={"X-API-Key": bank_api_keys["a"].reveal()},
     )
     assert pull.status_code == 200
     assert pull.json()["state"] == "FINAL"
