@@ -12,11 +12,18 @@ from app.db import transaction as _transaction  # noqa: F401  # registers after-
 
 settings = get_settings()
 
+
+def _echo_enabled(*, debug: bool, environment: str) -> bool:
+    """Keep SQL echo restricted to explicitly enabled development runs."""
+    return debug and environment == "development"
+
+
 engine = create_async_engine(
     settings.database_url,
     pool_size=settings.db_pool_size,
     max_overflow=settings.db_max_overflow,
-    echo=settings.debug and settings.environment == "development",
+    echo=_echo_enabled(debug=settings.debug, environment=settings.environment),
+    hide_parameters=True,
 )
 
 SessionFactory = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
