@@ -514,17 +514,6 @@ async def correct_personal_info(
             corrected_values=corrected_values,
         )
     )
-    await record_request(
-        session,
-        request,
-        action=AuditAction.DATA_CORRECTION_SUBMITTED,
-        target_type="verification_case",
-        target_id=case.id,
-        bank_id=entity.bank_id,
-        actor_type=AuditActorType.SYSTEM,
-        metadata={"version": version, "reason_code": reason_code, "changed_fields": changed_fields},
-    )
-
     case.full_name = info.full_name
     case.date_of_birth = info.date_of_birth.isoformat()
     case.address = info.address
@@ -542,6 +531,16 @@ async def correct_personal_info(
     from app.modules.client.document_upload import enqueue_id_verification
 
     case = await enqueue_id_verification(session, case.id, start_stage=StageType.DATA_COMPARISON)
+    await record_request(
+        session,
+        request,
+        action=AuditAction.DATA_CORRECTION_SUBMITTED,
+        target_type="verification_case",
+        target_id=case.id,
+        bank_id=entity.bank_id,
+        actor_type=AuditActorType.SYSTEM,
+        metadata={"version": version, "reason_code": reason_code, "changed_fields": changed_fields},
+    )
     return PersonalInfoCorrectionOutcome(
         session_id=entity.id,
         case_id=case.id,

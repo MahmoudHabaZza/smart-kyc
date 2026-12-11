@@ -371,21 +371,6 @@ async def _reject_invalid_upload(
     case.biometric_current_stage = StageType.SELFIE_UPLOAD.value
     case.biometric_failure_codes = list(dict.fromkeys([*case.biometric_failure_codes, reason]))
 
-    await record_request(
-        session,
-        request,
-        action=AuditAction.SELFIE_DOCUMENT_REJECTED_INVALID,
-        target_type="verification_case",
-        target_id=case.id,
-        bank_id=entity.bank_id,
-        actor_type=AuditActorType.SYSTEM,
-        metadata={
-            "reason_code": reason,
-            "stage": RetryStage.SELFIE_UPLOAD.value,
-            "attempts_remaining": remaining,
-        },
-    )
-
     if exhausted:
         transition_case(case, CaseStatus.REJECTED)
         transition_session(entity, SessionStatus.REJECTED)
@@ -420,6 +405,20 @@ async def _reject_invalid_upload(
             CaseStatus.RESUBMISSION_REQUIRED,
             resubmission_group=ResubmissionGroup.BIOMETRIC,
         )
+    await record_request(
+        session,
+        request,
+        action=AuditAction.SELFIE_DOCUMENT_REJECTED_INVALID,
+        target_type="verification_case",
+        target_id=case.id,
+        bank_id=entity.bank_id,
+        actor_type=AuditActorType.SYSTEM,
+        metadata={
+            "reason_code": reason,
+            "stage": RetryStage.SELFIE_UPLOAD.value,
+            "attempts_remaining": remaining,
+        },
+    )
     await session.commit()
 
 
@@ -550,16 +549,6 @@ async def upload_selfie(
                 # active selfie, so only one version is ever active.
                 previous.status = DocumentStatus.SUPERSEDED
                 await session.flush()
-                await record_request(
-                    session,
-                    request,
-                    action=AuditAction.SELFIE_DOCUMENT_SUPERSEDED,
-                    target_type="document",
-                    target_id=previous.id,
-                    bank_id=bank_id,
-                    actor_type=AuditActorType.SYSTEM,
-                    metadata={"version": previous.version},
-                )
 
             document = Document(
                 bank_id=bank_id,
@@ -593,6 +582,20 @@ async def upload_selfie(
                 status=AIStatus.PASS,
                 indicators=indicators,
             )
+            # A new selfie always restarts the full biometric pipeline.
+            case.biometric_failure_codes = []
+            case = await enqueue_biometric_verification(session, case.id)
+            if previous is not None:
+                await record_request(
+                    session,
+                    request,
+                    action=AuditAction.SELFIE_DOCUMENT_SUPERSEDED,
+                    target_type="document",
+                    target_id=previous.id,
+                    bank_id=bank_id,
+                    actor_type=AuditActorType.SYSTEM,
+                    metadata={"version": previous.version},
+                )
             await record_request(
                 session,
                 request,
@@ -608,10 +611,6 @@ async def upload_selfie(
                     "selfie_equals_id_image": equals_id,
                 },
             )
-
-            # A new selfie always restarts the full biometric pipeline.
-            case.biometric_failure_codes = []
-            case = await enqueue_biometric_verification(session, case.id)
             await session.commit()
         except Exception:
             await session.rollback()

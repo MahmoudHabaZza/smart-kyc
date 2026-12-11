@@ -210,17 +210,6 @@ async def _reject_invalid_upload(
     remaining = max(0, settings.max_stage_attempts - used)
     error.details = {**(error.details or {}), "attempts_remaining": remaining}
 
-    await record_request(
-        session,
-        request,
-        action=AuditAction.ID_DOCUMENT_REJECTED_INVALID,
-        target_type="verification_case",
-        target_id=case.id,
-        bank_id=entity.bank_id,
-        actor_type=AuditActorType.SYSTEM,
-        metadata={"reason_code": reason, "attempts_remaining": remaining},
-    )
-
     if exhausted:
         transition_case(case, CaseStatus.REJECTED)
         transition_session(entity, SessionStatus.REJECTED)
@@ -247,6 +236,17 @@ async def _reject_invalid_upload(
         )
     elif case.status is not CaseStatus.RESUBMISSION_REQUIRED:
         transition_case(case, CaseStatus.RESUBMISSION_REQUIRED)
+
+    await record_request(
+        session,
+        request,
+        action=AuditAction.ID_DOCUMENT_REJECTED_INVALID,
+        target_type="verification_case",
+        target_id=case.id,
+        bank_id=entity.bank_id,
+        actor_type=AuditActorType.SYSTEM,
+        metadata={"reason_code": reason, "attempts_remaining": remaining},
+    )
 
     await session.commit()
 
@@ -313,18 +313,9 @@ async def upload_id_document(
         session.add(document)
         await session.flush()
 
+        superseded_version = previous.version if previous is not None else None
         if previous is not None:
             previous.status = DocumentStatus.SUPERSEDED
-            await record_request(
-                session,
-                request,
-                action=AuditAction.ID_DOCUMENT_SUPERSEDED,
-                target_type="document",
-                target_id=previous.id,
-                bank_id=entity.bank_id,
-                actor_type=AuditActorType.SYSTEM,
-                metadata={"version": previous.version},
-            )
 
         indicators = {**validated.indicators, "duplicate_document_hash": duplicate}
         await record_stage_result(
@@ -335,6 +326,20 @@ async def upload_id_document(
             status=AIStatus.PASS,
             indicators=indicators,
         )
+        _inject_failure(UploadFailurePoint.BEFORE_STATUS_TRANSITION, failure_point)
+        case = await enqueue_id_verification(session, case.id)
+        _inject_failure(UploadFailurePoint.BEFORE_DB_COMMIT, failure_point)
+        if previous is not None:
+            await record_request(
+                session,
+                request,
+                action=AuditAction.ID_DOCUMENT_SUPERSEDED,
+                target_type="document",
+                target_id=previous.id,
+                bank_id=entity.bank_id,
+                actor_type=AuditActorType.SYSTEM,
+                metadata={"version": superseded_version},
+            )
         await record_request(
             session,
             request,
@@ -349,10 +354,6 @@ async def upload_id_document(
                 "duplicate_document_hash": duplicate,
             },
         )
-
-        _inject_failure(UploadFailurePoint.BEFORE_STATUS_TRANSITION, failure_point)
-        case = await enqueue_id_verification(session, case.id)
-        _inject_failure(UploadFailurePoint.BEFORE_DB_COMMIT, failure_point)
         await session.commit()
     except Exception:
         await session.rollback()
