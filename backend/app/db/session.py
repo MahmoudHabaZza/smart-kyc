@@ -22,8 +22,16 @@ engine = create_async_engine(
     settings.database_url,
     pool_size=settings.db_pool_size,
     max_overflow=settings.db_max_overflow,
+    pool_timeout=settings.db_pool_timeout_seconds,
     echo=_echo_enabled(debug=settings.debug, environment=settings.environment),
     hide_parameters=True,
+    connect_args={
+        "server_settings": {
+            "idle_in_transaction_session_timeout": str(settings.db_idle_transaction_timeout_ms)
+        }
+    }
+    if settings.database_url.startswith("postgresql+")
+    else {},
 )
 
 SessionFactory = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)

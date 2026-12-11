@@ -6,12 +6,18 @@ import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 
+from app.core.config import get_settings
 from app.db.session import _echo_enabled
 from app.db.session import engine as app_engine
 
 
 def test_application_engine_hides_parameters() -> None:
     assert app_engine.sync_engine.hide_parameters is True
+    settings = get_settings()
+    pool = app_engine.sync_engine.pool
+    assert pool.size() == settings.db_pool_size
+    assert pool._max_overflow == settings.db_max_overflow
+    assert pool._timeout == settings.db_pool_timeout_seconds
 
 
 @pytest.mark.parametrize(

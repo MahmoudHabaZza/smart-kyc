@@ -66,8 +66,11 @@ class Settings(BaseSettings):
 
     # PostgreSQL
     database_url: str = "postgresql+asyncpg://kyc:kyc_dev_password@localhost:5432/kyc"
-    db_pool_size: int = Field(default=5, gt=0)
-    db_max_overflow: int = Field(default=10, ge=0)
+    db_pool_size: int = Field(default=10, gt=0)
+    db_max_overflow: int = Field(default=5, ge=0)
+    db_pool_timeout_seconds: float = Field(default=5.0, gt=0)
+    db_audit_lock_timeout_ms: int = Field(default=3_000, gt=0)
+    db_idle_transaction_timeout_ms: int = Field(default=30_000, gt=0)
 
     # Redis / Celery
     redis_url: str = "redis://localhost:6379/0"
