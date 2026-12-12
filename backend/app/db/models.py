@@ -11,7 +11,7 @@ from app.external.models import (  # noqa: F401
     MockBlacklistEntry,
     MockGovRecord,
 )
-from app.modules.audit.models import AuditChainHead, AuditLog  # noqa: F401
+from app.modules.audit.models import AuditChainHead, AuditLog, AuditOutbox  # noqa: F401
 from app.modules.auth.models import User  # noqa: F401
 from app.modules.banks.models import Bank, BankApiKey  # noqa: F401
 from app.modules.cases.models import (  # noqa: F401

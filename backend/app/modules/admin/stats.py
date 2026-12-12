@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.enums import UserRole
 from app.db.session import get_db_session
 from app.db.tenancy import platform_scope
+from app.modules.audit.service import pending_outbox
 from app.modules.auth.deps import AuthContext, require_roles
 from app.modules.cases.models import VerificationCase
 from app.modules.decisions.models import Decision
@@ -108,7 +109,7 @@ async def stats(
             "RESUBMISSION_REQUESTED": "resubmission_requested",
         }
         resolution_counts = {resolution_names.get(k, k.lower()): v for k, v in resolutions.items()}
-        return {
+        result = {
             "bank_id": str(bank_id) if bank_id else None,
             "cases_by_status": case_counts,
             "decisions_by_outcome": decision_counts,
@@ -118,3 +119,7 @@ async def stats(
             "deliveries_by_status": delivery_counts,
             "average_case_to_decision_seconds": sum(seconds) / len(seconds) if seconds else None,
         }
+        outbox_pending, outbox_oldest_age = await pending_outbox(session)
+        result["audit_outbox_pending"] = outbox_pending
+        result["audit_outbox_oldest_age_seconds"] = round(outbox_oldest_age, 3)
+        return result

@@ -54,7 +54,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.core.config import get_settings
 async def counts(engine):
     async with engine.connect() as connection:
-        row = await connection.execute(text('SELECT (SELECT count(*) FROM banks),(SELECT count(*) FROM verification_cases),(SELECT count(*) FROM decisions),(SELECT count(*) FROM audit_logs)'))
+        row = await connection.execute(text('SELECT (SELECT count(*) FROM banks),(SELECT count(*) FROM verification_cases),(SELECT count(*) FROM decisions),(SELECT count(*) FROM audit_logs),(SELECT count(*) FROM audit_outbox)'))
         return tuple(row.one())
 async def main():
     settings = get_settings()
@@ -62,7 +62,7 @@ async def main():
     restored = create_async_engine(make_url(settings.database_url).set(database=os.environ['RESTORE_DB']))
     try:
         left, right = await counts(source), await counts(restored)
-        if left != right: raise SystemExit('restored table counts differ')
+        if left[:3] != right[:3] or left[3] + left[4] != right[3] + right[4]: raise SystemExit('restored business or total audit counts differ')
         print('counts=' + '|'.join(str(value) for value in left))
     finally:
         await source.dispose(); await restored.dispose()
@@ -70,7 +70,7 @@ asyncio.run(main())
 "@
 $countOutput = $countCheck | docker exec -i -e "RESTORE_DB=$TemporaryDatabase" $apiId python -
 if ($LASTEXITCODE -ne 0) { throw 'Table count comparison failed.' }
-$countLine = $countOutput | Where-Object { $_ -match '^counts=\d+\|\d+\|\d+\|\d+$' } | Select-Object -Last 1
+$countLine = $countOutput | Where-Object { $_ -match '^counts=\d+\|\d+\|\d+\|\d+\|\d+$' } | Select-Object -Last 1
 if (-not $countLine) { throw 'Table count output was invalid.' }
 $counts = $countLine.Substring(7).Split('|')
 $check = @"
@@ -93,7 +93,7 @@ asyncio.run(main())
 $check | docker exec -i -e "RESTORE_DB=$TemporaryDatabase" $apiId python -
 if ($LASTEXITCODE -ne 0) { throw 'Restored audit chain verification failed.' }
 'database counts match; restored audit chain verified.'
-"row_counts banks=$($counts[0]) cases=$($counts[1]) decisions=$($counts[2]) audit_logs=$($counts[3])"
+"row_counts banks=$($counts[0]) cases=$($counts[1]) decisions=$($counts[2]) audit_logs=$($counts[3]) audit_outbox=$($counts[4])"
 "restore_elapsed_seconds=$([math]::Round(((Get-Date) - $started).TotalSeconds, 2))"
 docker exec $pgId rm -f /tmp/step13-restore.dump | Out-Null
 docker exec $pgId sh -c "dropdb -U `"`$POSTGRES_USER`" '$TemporaryDatabase'"

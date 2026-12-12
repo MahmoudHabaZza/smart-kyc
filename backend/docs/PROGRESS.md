@@ -1681,3 +1681,63 @@ This addendum records the Part 13B work and supersedes earlier Step 13 statement
 - Dependency audit: no known vulnerabilities found; the local `smart-ekyc-backend` project was not indexed by PyPI and could not be audited.
 - The N=10 run confirms bounded lock failures instead of minutes-long orphaned transactions. The precise backend-to-route owner and whether pool exhaustion contributed remain unconfirmed. No final tag was created because required gates failed.
 
+# Step 13.3 — audit outbox work
+
+Evidence leading to this change: N=10 failed 8/10 on the default pool
+(10 API backends observed after the run against a 15-connection limit). Raising
+the pool to 30 + 30 still failed 6/10 (p50 25.396 s, p95 31.362 s), refuting
+the configured pool ceiling as the sole cause. A deliberately tiny pool
+(size 2, overflow 0) also failed one of two requests with HTTP 503. The exact
+pool wait path was not conclusively measured. Repeated failures were audit-lock
+timeouts, and the chain-head row lock remained transaction-scoped. The
+architecture therefore moved toward an audit outbox rather than additional
+pool tuning.
+
+Implementation adds atomic outbox enqueue, ordered chain draining, migration,
+Celery beat and post-commit nudge, pending/age health and stats fields, a drain
+CLI, and PostgreSQL tests for rollback, small-pool concurrent enqueue, chain
+validity, crash rollback, and idempotent redrain. Runtime build, migration
+cycle, PostgreSQL tests, load results, and smokes are pending verification;
+this entry does not claim those gates passed.
+
+## Step 13.3 final build verification
+
+Two compose builds were used. The first outbox image built successfully, but its
+N=1 run timed out at 120 seconds. The drain CLI had not imported the full ORM
+registry, and the Celery chainer used a fresh asyncio loop per invocation,
+which caused `InterfaceError` failures with pooled async connections. The CLI
+registry import and persistent worker-loop task runner were corrected in the
+second build.
+
+On build 2, Alembic current was `c45a91e8b732 (head)`. The fresh temporary
+database cycle passed upgrade, `alembic check`, downgrade, upgrade, and a second
+`alembic check`. Host gates: Ruff, format, mypy passed; 589 passed and 5
+PostgreSQL-only skips. Container tests with PostgreSQL integration enabled:
+594 passed. One deprecation warning remained.
+
+Load results on build 2: N=1 passed 1/1 in 3.56 s; N=2 passed 2/2 (p50
+3.592 s, p95 3.613 s); N=10 passed 10/10 (p50 9.965 s, p95 10.290 s). Each
+run was followed by a drain (0 additional rows), valid chain verification,
+zero pending rows, zero idle-in-transaction sessions, and zero granted
+advisory locks. Pending age was zero after each drain; peak age while a load was
+in progress was not sampled. This measures mock AI only, not real models.
+
+The admin HTTP demo passed all steps: temporary admin login; bank creation; API
+key returned once and verified usable without printing it; reviewer creation;
+threshold version 1 to 2 and stale write 409; fake record; stats including
+outbox metrics; signing-key list; bounded auditor export; and temporary admin
+suspension. Step 11's four smokes passed. Government-origin approve, reject,
+and resubmission passed; ID-origin forgery approval reached verified with
+manual decision source; liveness reject and face-ambiguous resubmission passed.
+Every review smoke had zero-idle/zero-advisory prechecks, cross-bank 404, and
+tipping-off assertions. The blacklist-flip approval smoke still failed its
+final rejection assertion.
+
+Retention dry-run reported zero changes but emitted an event-loop shutdown
+traceback; it is not a pass, and a real retention run was not performed.
+Backup/restore on D: passed with the outbox included: business counts and total
+audit counts matched, restored chain valid with 9,595 entries, and restored
+outbox count 0. Dependency audit reported no known vulnerabilities in locked
+dependencies. The final database chain later verified at 9,619 entries, with
+zero pending outbox rows and zero idle/advisory locks. Disk and volume readings
+are recorded in the execution report; no VHDX was touched.

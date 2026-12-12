@@ -16,6 +16,7 @@ _SENSITIVE_NAME = re.compile(
 )
 _FAILURE_HEADER = re.compile(r"^FAILED\s+(\S+)\s+-\s+(.+)$")
 _EXCEPTION = re.compile(r"^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception))(?::\s*(.*))?$")
+_SQL_OUTPUT = re.compile(r"(?i)(\[SQL:|\bSELECT\b|\bINSERT\s+INTO\b|\bUPDATE\s+[a-z_]|\bDELETE\s+FROM\b|\bFROM\s+[a-z_]+)")
 
 
 def _masked_values() -> list[str]:
@@ -45,6 +46,9 @@ def _masked_values() -> list[str]:
 
 def mask_line(line: str, masked_values: list[str]) -> str:
     masked = mask_text(line)
+    if _SQL_OUTPUT.search(masked):
+        prefix = masked.split("[SQL:", 1)[0] if "[SQL:" in masked else ""
+        return f"{prefix}[SQL statement redacted]"[:300]
     for value in masked_values:
         masked = masked.replace(value, "[REDACTED]")
     return masked[:300]

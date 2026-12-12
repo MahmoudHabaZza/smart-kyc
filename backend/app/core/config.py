@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     # Explicit break-glass flag for fake demo datasets only.
     allow_mock_data_in_nondev: bool = False
     debug: bool = False
+    sql_echo: bool = False
     log_level: str = "INFO"
     log_json: bool = True
 
@@ -71,6 +72,9 @@ class Settings(BaseSettings):
     db_pool_timeout_seconds: float = Field(default=5.0, gt=0)
     db_audit_lock_timeout_ms: int = Field(default=3_000, gt=0)
     db_idle_transaction_timeout_ms: int = Field(default=30_000, gt=0)
+    audit_chain_batch: int = Field(default=200, gt=0, le=2000)
+    audit_outbox_alert_seconds: int = Field(default=30, gt=0)
+    audit_beat_interval_seconds: int = Field(default=3, gt=0)
 
     # Redis / Celery
     redis_url: str = "redis://localhost:6379/0"
@@ -291,6 +295,12 @@ class Settings(BaseSettings):
         if self.ai_task_soft_time_limit_seconds >= self.ai_task_time_limit_seconds:
             msg = "AI_TASK_SOFT_TIME_LIMIT_SECONDS must be below AI_TASK_TIME_LIMIT_SECONDS."
             raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def validate_sql_echo(self) -> Settings:
+        if self.sql_echo and self.environment != "development":
+            raise ValueError("SQL_ECHO is allowed only in development")
         return self
 
     @model_validator(mode="after")

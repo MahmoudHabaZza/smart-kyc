@@ -21,16 +21,16 @@ def test_application_engine_hides_parameters() -> None:
 
 
 @pytest.mark.parametrize(
-    ("debug", "environment", "expected"),
+    ("sql_echo", "environment", "expected"),
     [
-        (True, "development", True),
         (False, "development", False),
-        (True, "staging", False),
+        (True, "development", True),
+        (True, "testing", False),
         (True, "production", False),
     ],
 )
-def test_sql_echo_is_development_only(debug: bool, environment: str, expected: bool) -> None:
-    assert _echo_enabled(debug=debug, environment=environment) is expected
+def test_sql_echo_is_development_only(sql_echo: bool, environment: str, expected: bool) -> None:
+    assert _echo_enabled(sql_echo=sql_echo, environment=environment) is expected
 
 
 def test_failed_statement_hides_bound_values_from_exception_and_sql_log(

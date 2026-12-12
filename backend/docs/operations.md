@@ -135,3 +135,64 @@ Mock-AI load results: N=1 passed in 3.986 seconds; N=2 passed with p50 7.534 sec
 The Step 11 happy signed-delivery/tamper, blacklist ID match (`automated_checks=false` in the signed payload), consent-declined and government-not-found smokes passed. The ID-origin forgery approval reached verified with manual decision source, cross-bank 404 and tipping-off assertions passing. Liveness reject, face-ambiguous resubmission and blacklist-flip-on-approve did not pass: the harness returned a child runtime failure without a safely attributable cause. The admin demo login succeeded and the throwaway admin was suspended during cleanup; bank creation later returned HTTP 500, and the earlier API-key session probe returned HTTP 400, so remaining admin-demo actions were not completed.
 
 Retention dry-run and real run each reported zero eligible documents, cases and blind indexes. The D: backup restored to a temporary database with matching counts (186 banks, 83 cases, 71 decisions, 6,531 audit logs) and valid audit-chain verification; the temporary database was dropped. The host dependency audit found no known vulnerabilities; the local project package was not indexed and could not be audited.
+# Audit outbox (Step 13.3)
+
+Audit events are inserted into `audit_outbox` in the same transaction as the
+business mutation. A Celery chainer drains rows in `outbox_seq` order, computes
+the existing HMAC chain, inserts append-only `audit_logs` rows and deletes the
+outbox rows in one short transaction. `/audit/logs`, `/audit/export`, and
+`/audit/verify` expose chained entries only; audit rows may lag business
+responses by up to the beat interval (default 3 seconds) plus one batch
+transaction (`AUDIT_CHAIN_BATCH`, default 200 rows). An after-commit task nudge
+usually reduces that lag. `GET /admin/stats` and `/health` expose pending count
+and oldest age. A warning is logged when oldest age exceeds
+`AUDIT_OUTBOX_ALERT_SECONDS` (default 30 seconds). Operators can force a drain
+with `python -m app.modules.audit.cli drain`.
+
+Outbox settings are `AUDIT_CHAIN_BATCH`, `AUDIT_OUTBOX_ALERT_SECONDS`, and
+`AUDIT_BEAT_INTERVAL_SECONDS`. Database pool limits and bounded
+`DB_AUDIT_LOCK_TIMEOUT_MS` / `DB_IDLE_TRANSACTION_TIMEOUT_MS` remain defense in
+depth. SQL echo is off by default; `SQL_ECHO=true` is accepted only when
+`ENVIRONMENT=development`.
+
+The audit hash chain protects an event after it is chained. Before that point,
+the outbox is a short-lived database trust window: a database superuser could
+alter or remove pending data. The database trigger rejects outbox updates and
+requires the chainer transaction context for deletes; append-only triggers on
+`audit_logs` remain enabled. Keep database superuser credentials restricted,
+monitor `audit_outbox_oldest_age_seconds`, and alert on sustained outbox growth.
+Backup/restore includes the outbox table and its pending-row count; retention
+does not modify it. Downgrade refuses while pending rows exist, so drain before
+downgrading.
+
+Step 13.3 verification on the second and final build: the PostgreSQL migration
+cycle completed upgrade, `alembic check`, downgrade, upgrade, and a second
+`alembic check` with no new upgrade operations. The container suite passed 594
+tests. Load checks completed N=1 (3.56 s), N=2 (p50 3.592 s, p95 3.613 s), and
+N=10 (p50 9.965 s, p95 10.290 s), with zero failures. After each load, the
+manual drain reported zero rows, the chain verified, and idle-transaction and
+granted-advisory-lock counts were zero. The post-drain pending age was zero;
+peak pending age during load was not sampled. These timings use mock AI only.
+Increasing pool limits alone had not fixed the prior failures (30 + 30 still
+failed 6/10), so the outbox was retained.
+
+The Celery drain task must use the worker's persistent event loop. A first
+outbox build exposed `InterfaceError` from a task wrapper creating a fresh loop
+for each call, and the CLI needed the complete ORM registry imported before
+draining. Both were corrected in the second build. The first build's N=1 timed
+out after 120 seconds; it is not a passing result.
+
+The HTTP admin demo passed bank creation, one-time API-key return and use,
+reviewer creation, config version 1 to 2, stale-version 409, fake government
+record creation, stats with outbox fields, signing-key listing, bounded auditor
+export, and suspension of the temporary admin. The regression smokes passed
+for the four Step 11 cases, government-origin approve/reject/resubmission,
+ID-origin forgery approval through verified, liveness rejection, and
+face-ambiguous resubmission. Each review run had a zero-lock/zero-idle precheck,
+cross-bank 404, and tipping-off assertion. The blacklist-flip approval smoke
+still failed its final rejection assertion; do not treat that regression as
+closed. Retention dry-run returned zero work but emitted an event-loop shutdown
+traceback; the retention gate remains failed. Backup/restore included the
+outbox count, matched business and total audit counts, and verified the
+restored chain (9,595 entries, 0 pending outbox rows). Dependency audit found
+no known vulnerabilities in the locked dependencies.

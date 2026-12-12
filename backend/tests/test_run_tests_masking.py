@@ -24,3 +24,12 @@ def test_runner_masks_failure_summary_and_limits_line_length() -> None:
 def test_runner_masks_long_encoded_values() -> None:
     encoded = "0123456789abcdef0123456789abcdef"
     assert encoded not in mask_line(f"value={encoded}", [])
+
+
+def test_runner_redacts_multiline_sql_output() -> None:
+    first = mask_line("E sqlalchemy [SQL: SELECT sensitive_column", [])
+    second = mask_line("FROM private_table WHERE id = 1]", [])
+    assert "SELECT" not in first
+    assert "private_table" not in second
+    assert "SQL statement redacted" in first
+    assert "SQL statement redacted" in second

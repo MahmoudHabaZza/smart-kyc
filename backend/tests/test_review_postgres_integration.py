@@ -18,12 +18,12 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from app.core.config import get_settings
 from app.core.enums import UserRole
-from app.core.errors import AppError, ErrorCode
+from app.core.errors import AppError
 from app.db.tenancy import platform_scope, tenant_scope
-from app.modules.audit.models import CHAIN_HEAD_ID, AuditChainHead, AuditLog
-from app.modules.audit.service import record, verify_chain
+from app.modules.audit import service as audit_service
+from app.modules.audit.models import AuditLog, AuditOutbox
+from app.modules.audit.service import drain_outbox, record, verify_chain
 from app.modules.auth.models import User
 from app.modules.banks.service import create_bank
 from app.modules.cases.models import CaseStatus
@@ -245,6 +245,7 @@ async def test_postgres_twenty_concurrent_audit_appends_with_small_pool(
 
     try:
         await asyncio.wait_for(asyncio.gather(*(append_one() for _ in range(20))), timeout=30)
+        assert await drain_outbox(factory) == 20
         async with factory() as session:
             count = await session.scalar(
                 select(func.count())
@@ -256,6 +257,64 @@ async def test_postgres_twenty_concurrent_audit_appends_with_small_pool(
         assert result.valid
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_postgres_audit_outbox_rolls_back_and_chainer_crash_is_atomic(
+    postgres_review_case: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    factory = next(
+        value for value in postgres_review_case.values() if isinstance(value, async_sessionmaker)
+    )
+    async with factory() as session:
+        await record(session, action="integration_outbox_rollback", target_type="test")
+        await session.rollback()
+    async with factory() as session:
+        rolled_back = await session.scalar(
+            select(func.count())
+            .select_from(AuditOutbox)
+            .where(AuditOutbox.action == "integration_outbox_rollback")
+        )
+    assert rolled_back == 0
+
+    async with factory() as session:
+        for _ in range(3):
+            await record(session, action="integration_outbox_crash", target_type="test")
+        await session.commit()
+
+    original = audit_service.hash_of_entry_with_prev
+    calls = 0
+
+    def fail_second(entry: AuditLog, prev_hash: str) -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("simulated chainer crash")
+        return original(entry, prev_hash)
+
+    monkeypatch.setattr(audit_service, "hash_of_entry_with_prev", fail_second)
+    with pytest.raises(RuntimeError, match="simulated chainer crash"):
+        await drain_outbox(factory)
+    monkeypatch.setattr(audit_service, "hash_of_entry_with_prev", original)
+
+    async with factory() as session:
+        remaining = await session.scalar(
+            select(func.count())
+            .select_from(AuditOutbox)
+            .where(AuditOutbox.action == "integration_outbox_crash")
+        )
+        chained_before = await session.scalar(
+            select(func.count())
+            .select_from(AuditLog)
+            .where(AuditLog.action == "integration_outbox_crash")
+        )
+    assert remaining == 3
+    assert chained_before == 0
+    assert await drain_outbox(factory) == 3
+    assert await drain_outbox(factory) == 0
+    async with factory() as session:
+        result = await verify_chain(session)
+    assert result.valid
 
 
 @pytest.mark.asyncio
@@ -297,38 +356,4 @@ async def test_postgres_idle_transaction_timeout_releases_orphan_backend(
         assert not exists
     finally:
         await admin.close()
-        await engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_postgres_audit_lock_wait_fails_with_stable_code(
-    postgres_review_case: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    base_factory = postgres_review_case["factory"]
-    base_engine = base_factory.kw["bind"]
-    engine = create_async_engine(base_engine.url, pool_size=2, max_overflow=0, pool_timeout=5)
-    factory = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
-    monkeypatch.setattr(get_settings(), "db_audit_lock_timeout_ms", 250)
-    bank_id = postgres_review_case["bank_id"]
-    locker = factory()
-    try:
-        await locker.execute(
-            select(AuditChainHead).where(AuditChainHead.id == CHAIN_HEAD_ID).with_for_update()
-        )
-        async with factory() as writer:
-            with pytest.raises(AppError) as caught:
-                await asyncio.wait_for(
-                    record(
-                        writer,
-                        action="integration_lock_timeout",
-                        target_type="integration_probe",
-                        bank_id=bank_id,
-                        target_id=uuid.uuid4(),
-                    ),
-                    timeout=3,
-                )
-            assert caught.value.code is ErrorCode.AUDIT_LOCK_TIMEOUT
-    finally:
-        await locker.rollback()
-        await locker.close()
         await engine.dispose()

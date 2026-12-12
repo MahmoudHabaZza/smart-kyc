@@ -15,14 +15,22 @@ from weakref import WeakKeyDictionary
 
 from fastapi import Request
 from pydantic import BaseModel
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.enums import AuditActorType
 from app.core.errors import AppError, ErrorCode
-from app.modules.audit.models import CHAIN_HEAD_ID, GENESIS_HASH, AuditChainHead, AuditLog
+from app.db.transaction import queue_after_commit
+from app.modules.audit.models import (
+    CHAIN_HEAD_ID,
+    GENESIS_HASH,
+    AuditChainHead,
+    AuditLog,
+    AuditOutbox,
+)
 from app.modules.audit.sanitizer import sanitize_metadata
 
 # PostgreSQL serialises writers with a transaction-scoped advisory lock and a
@@ -228,10 +236,37 @@ async def record(
     metadata: dict[str, Any] | None = None,
     ip: str | None = None,
     user_agent: str | None = None,
-) -> AuditLog:
+) -> AuditLog | AuditOutbox:
     """Append one sanitised entry to the chain (caller controls the commit)."""
     clean_metadata: dict[str, Any] = sanitize_metadata(metadata or {})
     created_at = datetime.now(UTC)
+    if session.get_bind().dialect.name == "postgresql":
+        queued = AuditOutbox(
+            id=uuid.uuid4(),
+            actor_type=getattr(actor_type, "value", actor_type),
+            actor_id=actor_id,
+            bank_id=bank_id,
+            action=action,
+            target_type=target_type,
+            target_id=str(target_id) if target_id is not None else None,
+            event_metadata=clean_metadata,
+            ip=ip,
+            user_agent=user_agent[:512] if user_agent else None,
+            event_created_at=created_at,
+        )
+        session.add(queued)
+        configured_database = make_url(get_settings().database_url).database
+        bind = session.get_bind()
+        bound_url = bind.url if isinstance(bind, Engine) else bind.engine.url
+        if bound_url.database == configured_database:
+            queue_after_commit(
+                session,
+                lambda: __import__(
+                    "app.modules.audit.tasks", fromlist=["drain_audit_outbox"]
+                ).drain_audit_outbox.delay(),
+            )
+        return queued
+
     async with _append_lock():
         head = await _locked_chain_head(session)
         sequence_number = head.sequence_number + 1
@@ -285,6 +320,134 @@ async def record(
         return entry
 
 
+async def pending_outbox(session: AsyncSession) -> tuple[int, float]:
+    count, oldest = (
+        await session.execute(
+            select(func.count(AuditOutbox.outbox_seq), func.min(AuditOutbox.enqueued_at))
+        )
+    ).one()
+    age = 0.0
+    if oldest is not None:
+        now = datetime.now(UTC)
+        if oldest.tzinfo is None:
+            oldest = oldest.replace(tzinfo=UTC)
+        age = max(0.0, (now - oldest).total_seconds())
+    return int(count), age
+
+
+async def drain_outbox(session_factory: Any, *, limit: int | None = None) -> int:
+    """Chain pending audit events in outbox order using one short transaction."""
+    settings = get_settings()
+    batch_size = min(limit or settings.audit_chain_batch, settings.audit_chain_batch)
+    async with session_factory() as session:
+        if session.get_bind().dialect.name != "postgresql":
+            async with session.begin():
+                rows = list(
+                    (
+                        await session.scalars(
+                            select(AuditOutbox).order_by(AuditOutbox.outbox_seq).limit(batch_size)
+                        )
+                    ).all()
+                )
+                for row in rows:
+                    await _chain_one(session, row)
+                    await session.delete(row)
+                return len(rows)
+
+        acquired = await session.scalar(
+            text("SELECT pg_try_advisory_xact_lock(:lock_key)"),
+            {"lock_key": settings.audit_chain_lock_key},
+        )
+        if not acquired:
+            await session.rollback()
+            return 0
+        try:
+            await session.execute(text("SELECT set_config('app.audit_outbox_drain', 'on', true)"))
+            rows = list(
+                (
+                    await session.scalars(
+                        select(AuditOutbox)
+                        .order_by(AuditOutbox.outbox_seq)
+                        .limit(batch_size)
+                        .with_for_update()
+                    )
+                ).all()
+            )
+            if not rows:
+                await session.commit()
+                return 0
+            head = await _locked_chain_head(session)
+            for row in rows:
+                head.sequence_number += 1
+                entry = AuditLog(
+                    id=row.id,
+                    sequence_number=head.sequence_number,
+                    actor_type=AuditActorType(row.actor_type),
+                    actor_id=row.actor_id,
+                    bank_id=row.bank_id,
+                    action=row.action,
+                    target_type=row.target_type,
+                    target_id=row.target_id,
+                    event_metadata=row.event_metadata,
+                    ip=row.ip,
+                    user_agent=row.user_agent,
+                    created_at=row.event_created_at,
+                    prev_hash=head.last_hash,
+                    hash="",
+                )
+                entry.hash = hash_of_entry_with_prev(entry, head.last_hash)
+                head.last_hash = entry.hash
+                session.add(entry)
+                await session.delete(row)
+            await session.flush()
+            await session.commit()
+            return len(rows)
+        except Exception:
+            await session.rollback()
+            raise
+
+
+async def _chain_one(session: AsyncSession, row: AuditOutbox) -> None:
+    head = await _locked_chain_head(session)
+    head.sequence_number += 1
+    entry = AuditLog(
+        id=row.id,
+        sequence_number=head.sequence_number,
+        actor_type=AuditActorType(row.actor_type),
+        actor_id=row.actor_id,
+        bank_id=row.bank_id,
+        action=row.action,
+        target_type=row.target_type,
+        target_id=row.target_id,
+        event_metadata=row.event_metadata,
+        ip=row.ip,
+        user_agent=row.user_agent,
+        created_at=row.event_created_at,
+        prev_hash=head.last_hash,
+        hash="",
+    )
+    entry.hash = hash_of_entry_with_prev(entry, head.last_hash)
+    head.last_hash = entry.hash
+    session.add(entry)
+
+
+def hash_of_entry_with_prev(entry: AuditLog, prev_hash: str) -> str:
+    return compute_hash(
+        sequence_number=entry.sequence_number,
+        actor_type=entry.actor_type,
+        actor_id=entry.actor_id,
+        bank_id=entry.bank_id,
+        action=entry.action,
+        target_type=entry.target_type,
+        target_id=entry.target_id,
+        metadata=entry.event_metadata,
+        ip=entry.ip,
+        user_agent=entry.user_agent,
+        created_at=entry.created_at,
+        prev_hash=prev_hash,
+    )
+
+
 # Backwards-compatible name used by the auth modules.
 record_audit = record
 
@@ -300,7 +463,7 @@ async def record_request(
     metadata: dict[str, Any] | None = None,
     actor_type: AuditActorType = AuditActorType.SYSTEM,
     actor_id: uuid.UUID | None = None,
-) -> AuditLog:
+) -> AuditLog | AuditOutbox:
     """Endpoint helper: fill IP/user-agent from the HTTP request before recording."""
     user_agent = request.headers.get("user-agent")
     return await record(

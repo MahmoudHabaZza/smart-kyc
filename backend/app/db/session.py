@@ -13,9 +13,8 @@ from app.db import transaction as _transaction  # noqa: F401  # registers after-
 settings = get_settings()
 
 
-def _echo_enabled(*, debug: bool, environment: str) -> bool:
-    """Keep SQL echo restricted to explicitly enabled development runs."""
-    return debug and environment == "development"
+def _echo_enabled(*, sql_echo: bool, environment: str) -> bool:
+    return sql_echo and environment == "development"
 
 
 engine = create_async_engine(
@@ -23,7 +22,7 @@ engine = create_async_engine(
     pool_size=settings.db_pool_size,
     max_overflow=settings.db_max_overflow,
     pool_timeout=settings.db_pool_timeout_seconds,
-    echo=_echo_enabled(debug=settings.debug, environment=settings.environment),
+    echo=_echo_enabled(sql_echo=settings.sql_echo, environment=settings.environment),
     hide_parameters=True,
     connect_args={
         "server_settings": {

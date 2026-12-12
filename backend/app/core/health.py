@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import __version__
@@ -20,6 +20,7 @@ from app.core.deps import get_redis
 from app.core.errors import AppError, ErrorCode
 from app.core.logging import get_logger
 from app.db.session import get_db_session
+from app.modules.audit.service import pending_outbox
 
 log = get_logger(__name__)
 
@@ -69,9 +70,24 @@ async def database_health(session: AsyncSession = Depends(get_db_session)) -> Co
             latency_ms=round((perf_counter() - started) * 1000, 2),
             detail=str(exc),
         )
+    try:
+        pending, oldest_age = await pending_outbox(session)
+    except DBAPIError:
+        # During a rolling migration, older schema instances may not yet have
+        # the outbox table. Do not fail the general database health probe.
+        await session.rollback()
+        pending, oldest_age = 0, 0.0
+    threshold = get_settings().audit_outbox_alert_seconds
+    if oldest_age > threshold:
+        log.warning(
+            "audit_outbox_lag_threshold_exceeded",
+            pending=pending,
+            oldest_age_seconds=round(oldest_age, 3),
+        )
     return ComponentHealth(
         status=ComponentStatus.OK,
         latency_ms=round((perf_counter() - started) * 1000, 2),
+        detail=f"audit_outbox_pending={pending};oldest_age_seconds={round(oldest_age, 3)}",
     )
 
 

@@ -70,6 +70,13 @@ celery_app.conf.update(
     },
 )
 
+celery_app.conf.beat_schedule["audit-outbox-drain"] = {
+    "task": "app.modules.audit.tasks.drain_audit_outbox",
+    "schedule": settings.audit_beat_interval_seconds,
+}
+
+from app.modules.audit import tasks as _audit_tasks  # noqa: E402,F401
+
 
 @worker_ready.connect
 def _warm_up_worker_state(**_kwargs: object) -> None:
