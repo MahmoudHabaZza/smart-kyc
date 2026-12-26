@@ -16,7 +16,9 @@ _SENSITIVE_NAME = re.compile(
 )
 _FAILURE_HEADER = re.compile(r"^FAILED\s+(\S+)\s+-\s+(.+)$")
 _EXCEPTION = re.compile(r"^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception))(?::\s*(.*))?$")
-_SQL_OUTPUT = re.compile(r"(?i)(\[SQL:|\bSELECT\b|\bINSERT\s+INTO\b|\bUPDATE\s+[a-z_]|\bDELETE\s+FROM\b|\bFROM\s+[a-z_]+)")
+_SQL_OUTPUT = re.compile(
+    r"(?i)(\[SQL:|\bSELECT\b|\bINSERT\s+INTO\b|\bUPDATE\s+[a-z_]|\bDELETE\s+FROM\b|\bFROM\s+[a-z_]+)"
+)
 
 
 def _masked_values() -> list[str]:
