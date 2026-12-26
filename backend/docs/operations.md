@@ -196,3 +196,28 @@ traceback; the retention gate remains failed. Backup/restore included the
 outbox count, matched business and total audit counts, and verified the
 restored chain (9,595 entries, 0 pending outbox rows). Dependency audit found
 no known vulnerabilities in the locked dependencies.
+
+### Follow-up verification - 2026-12-20
+
+The retention CLI now runs retention and disposes its async engine in the same
+event loop. Its regression test and all three retention tests passed. On a new
+Compose database, the dry-run and real CLI commands exited cleanly with zero
+eligible rows; the test suite exercised deletion of an expired terminal case.
+The blacklist-flip approval smoke now passes with a signed `BLACKLIST_MATCH`
+rejection, verified mock-bank signature, successful final bank pull, client
+tipping-off check, and cross-bank 404. The Compose suite passed 595 tests with
+PostgreSQL integration enabled. Ruff and format checks passed for changed
+files.
+
+## Step 14 closure session — 2026-12-26
+
+Verified this session: `alembic heads` reported `c45a91e8b732 (head)`. Host
+Ruff check, Ruff format check and mypy `app mock_bank` passed. The masked host
+suite reported 592 passed, 5 PostgreSQL integration tests skipped, and one
+deprecation warning. The role-matrix/log-privacy targeted run passed 2 tests.
+
+Docker was not reachable in this session: `docker info` and `docker compose ps`
+could not connect to the daemon. All live/container gates were therefore not
+run; no Compose build was started. The test report distinguishes this session's
+host evidence from historical Compose, load, backup and smoke evidence. See
+`docs/TEST_REPORT.md` and `docs/PROJECT_STATUS.md`.

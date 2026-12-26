@@ -1741,3 +1741,47 @@ outbox count 0. Dependency audit reported no known vulnerabilities in locked
 dependencies. The final database chain later verified at 9,619 entries, with
 zero pending outbox rows and zero idle/advisory locks. Disk and volume readings
 are recorded in the execution report; no VHDX was touched.
+
+## Step 13.3 follow-up verification - 2026-12-20
+
+- Fixed retention CLI shutdown: retention execution and `engine.dispose()` now
+  run inside the same `asyncio.run()` event loop. Added a regression test that
+  asserts both operations use the same loop. The retention test module passed
+  (3 tests), including the expired terminal-case dry-run, erase, storage
+  deletion, audit, idempotency, and signed-decision preservation test.
+- Started Docker Desktop and built the current source. Seven Compose services
+  became healthy/running; Alembic reported `c45a91e8b732 (head)`. On this new,
+  empty database, the retention CLI dry-run and real run both exited cleanly
+  with zero eligible cases, indexes, or documents. Expired-record behavior was
+  covered by the retention test above.
+- The live `government_not_found --review approve --review-blacklist-flip`
+  regression smoke passed. Approval became a signed rejection with
+  `BLACKLIST_MATCH`; the mock bank verified the Ed25519 signature, bank pull
+  returned `FINAL`, the client tipping-off assertion passed, and cross-bank
+  reviewer access returned 404.
+- Compose test suite with PostgreSQL integration enabled: **595 passed**, one
+  existing Starlette/httpx deprecation warning. Ruff check and format check
+  passed for the changed Python files.
+
+## Step 14 closure checks — 2026-12-26
+
+- Verified this session: Alembic reports `c45a91e8b732 (head)` with
+  `alembic heads`.
+- Verified this session: Ruff check and format check passed; mypy passed for
+  `app mock_bank` (152 source files). The masked host suite passed **592** and
+  skipped **5** PostgreSQL integration tests, with one deprecation warning.
+- Verified this session: the identity/retention subset passed 5 tests; the
+  targeted role-matrix and log-privacy subset passed 2 tests. After tightening
+  the masked runner to report only summaries, a combined focused subset passed
+  11 tests and the full suite passed again with the counts above.
+- Verified this session: Docker was unreachable (`docker info` and
+  `docker compose ps` could not connect). No container suite, PostgreSQL
+  integration run, migration cycle, smoke, load check, retention CLI, backup,
+  dependency audit, or volume measurement ran. No Compose build was started.
+- Verified this session: `docs/openapi.json` was regenerated from the running
+  application schema; the generated file had no diff. The Step 14 handover,
+  architecture, traceability, test-report, limitations and demo documents were
+  added from repository contracts and recorded evidence.
+- Verified this session: the retention CLI loop fix and masked-runner formatting
+  fix were committed separately. With Docker unreachable, no tags were created
+  and no push was attempted.

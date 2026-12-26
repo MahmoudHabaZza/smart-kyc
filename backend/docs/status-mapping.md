@@ -73,7 +73,10 @@ watchdog. The decision engine itself emits only `VERIFIED` (signed by Step
 11A) or `PENDING_MANUAL_REVIEW` (unsigned). Step 9 hard rejects and retry-limit
 rejections also produce signed terminal decisions. Bank pull, callback delivery,
 the untrusted client redirect and independent mock-bank verification are
-implemented; manual-review APIs are not.
+implemented. Manual-review APIs were added in Step 12: reviewer queue, case
+detail, document access, approve/reject/resubmission, notifications, and
+reviewer history are described in `docs/review.md` and covered by
+`tests/test_review.py` and `tests/test_admin_13a.py`.
 
 ### Biometric stages and retry counters (Step 8)
 
