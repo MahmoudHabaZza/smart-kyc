@@ -27,7 +27,7 @@ import uuid
 from datetime import UTC, datetime
 from io import BytesIO
 from typing import Any, cast
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 import httpx
 from PIL import Image
@@ -128,6 +128,30 @@ def _png_bytes() -> bytes:
     return buffer.getvalue()
 
 
+def _mask_launch_link(url: str) -> str:
+    parsed = urlsplit(url)
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    token_values = query.get("token", [])
+    if token_values:
+        token_values[0] = f"{token_values[0][:4]}****"
+        query["token"] = token_values
+    return urlunsplit(
+        (parsed.scheme, parsed.netloc, parsed.path, urlencode(query, doseq=True, safe="*"), "")
+    )
+
+
+def _safe_smoke_output(value: Any, *, field_name: str = "") -> Any:
+    if field_name.lower() in {"signature", "launch_token", "access_token", "api_key"}:
+        return "[REDACTED]"
+    if field_name.lower() == "verification_url" and isinstance(value, str):
+        return _mask_launch_link(value)
+    if isinstance(value, dict):
+        return {key: _safe_smoke_output(item, field_name=key) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_safe_smoke_output(item, field_name=field_name) for item in value]
+    return value
+
+
 async def _request_json(
     client: httpx.AsyncClient,
     method: str,
@@ -153,7 +177,7 @@ async def _request_json(
         if leaked:
             raise RuntimeError(f"Client response leaked internal automated terms: {leaked}")
     if response.status_code >= 400:
-        raise RuntimeError(f"{method} {path} failed: {response.status_code} {response.text}")
+        raise RuntimeError(f"{method} {path} failed with HTTP {response.status_code}.")
     return cast("dict[str, Any]", payload)
 
 
@@ -175,7 +199,9 @@ async def _provision_bank(scenario: str, *, via_mock_bank: bool) -> tuple[uuid.U
             return bank.id, raw_key
 
 
-async def _register_mock_application(client_reference: str, webhook_down: int) -> dict[str, Any]:
+async def _register_mock_application(
+    client_reference: str, webhook_down: int, *, api_key: str
+) -> dict[str, Any]:
     """Register the opaque application and arm dev-only webhook failures."""
     async with httpx.AsyncClient(base_url=MOCK_BANK_BASE_URL, timeout=10.0) as client:
         response = await client.post(
@@ -183,10 +209,14 @@ async def _register_mock_application(client_reference: str, webhook_down: int) -
             json={
                 "client_reference": client_reference,
                 "failures_remaining": webhook_down,
+                "return_url": RETURN_URL,
             },
+            headers={"X-Platform-API-Key": api_key},
         )
     if response.status_code >= 400:
-        raise RuntimeError(f"Mock bank application registration failed: {response.text}")
+        raise RuntimeError(
+            f"Mock bank application registration failed with HTTP {response.status_code}."
+        )
     payload: dict[str, Any] = response.json()
     return payload
 
@@ -263,6 +293,7 @@ def _expected_reason(
 
 def _progress_subset(body: dict[str, Any]) -> dict[str, Any]:
     return {
+        "session_status": body.get("session_status"),
         "case_status": body.get("case_status"),
         "current_step": body.get("current_step"),
         "automated_current_stage": body.get("automated_current_stage"),
@@ -415,7 +446,7 @@ async def _wait_for_mock_decision(
                 body: dict[str, Any] = response.json()
                 return body
             if response.status_code >= 400 and response.status_code != 404:
-                raise RuntimeError(f"Mock bank lookup failed: {response.text}")
+                raise RuntimeError(f"Mock bank lookup failed with HTTP {response.status_code}.")
             await asyncio.sleep(0.5)
     raise RuntimeError(f"Timed out waiting for mock bank decision {session_id}")
 
@@ -517,23 +548,36 @@ async def _run(
     bank_id, raw_key = await _provision_bank(scenario, via_mock_bank=via_mock_bank)
     registration: dict[str, Any] | None = None
     if via_mock_bank:
-        registration = await _register_mock_application(client_reference, webhook_down)
+        registration = await _register_mock_application(
+            client_reference, webhook_down, api_key=raw_key
+        )
 
     client_responses: list[Any] = []
     case_id: uuid.UUID | None = None
     pull_state: dict[str, Any] | None = None
     async with httpx.AsyncClient(base_url=API_BASE_URL, timeout=30.0) as client:
-        created = await _request_json(
-            client,
-            "POST",
-            "/bank/sessions",
-            json={
-                "client_reference": client_reference,
-                "return_url": RETURN_URL,
-                "language": "en",
-            },
-            headers={"X-API-Key": raw_key},
-        )
+        if registration is not None:
+            launch = urlsplit(str(registration["verification_url"]))
+            launch_tokens = parse_qs(launch.query).get("token", [])
+            if len(launch_tokens) != 1:
+                raise RuntimeError("Mock bank returned an invalid verification link.")
+            created = {
+                "session_id": registration["session_id"],
+                "launch_token": launch_tokens[0],
+            }
+            client_reference = registration["client_reference"]
+        else:
+            created = await _request_json(
+                client,
+                "POST",
+                "/bank/sessions",
+                json={
+                    "client_reference": client_reference,
+                    "return_url": RETURN_URL,
+                    "language": "en",
+                },
+                headers={"X-API-Key": raw_key},
+            )
         session_id = uuid.UUID(created["session_id"])
         redeemed = await _request_json(
             client,
@@ -813,7 +857,14 @@ async def _run(
         "case_id": str(case_id) if case_id is not None else None,
         "via_mock_bank": via_mock_bank,
         "webhook_down": webhook_down,
-        "mock_application": registration,
+        "mock_application": (
+            {
+                **registration,
+                "verification_url": _mask_launch_link(str(registration["verification_url"])),
+            }
+            if registration is not None
+            else None
+        ),
         "kid": mock_decision["kid"] if mock_decision else None,
         "signature_verified": (mock_decision["signature_verified"] if mock_decision else None),
         "delivery_attempts": max(platform_attempts, mock_attempts),
@@ -1174,7 +1225,7 @@ def main() -> None:
                 requeue_failed=args.requeue_failed,
             )
         )
-    print(json.dumps(result, sort_keys=True))
+    print(json.dumps(_safe_smoke_output(result), sort_keys=True))
 
 
 if __name__ == "__main__":

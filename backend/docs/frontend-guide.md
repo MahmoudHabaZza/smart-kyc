@@ -258,10 +258,16 @@ reason codes arrive under `INVALID_FILE.details.reason_code`.
 The development-only `mock_bank` receiver exposes `GET /health`,
 `POST /applications`, `POST /webhook`, `GET /decisions`, and
 `GET /decisions/{session_id}`. A demo bank backend registers an opaque client
-reference with `POST /applications` and reads a received signed decision from
-`GET /decisions/{session_id}`. `/health` is for service readiness only. The
-receiver verifies signatures independently and stores the canonical payload,
-signature and verification metadata.
+reference with `POST /applications`. That call creates a fresh platform
+session and returns the existing application fields plus `session_id`,
+`expires_at`, and an absolute `verification_url` for the client web app. The
+URL combines `MOCK_BANK_CLIENT_WEB_URL` with the platform's relative
+`/client/redeem?token=...` path. The launch token is single-use and short-lived;
+open it promptly and never log it. The receiver reads a received signed
+decision from `GET /decisions/{session_id}`. `/health` is for service readiness
+only. It verifies signatures independently and stores the canonical payload,
+signature and verification metadata. Real banks use their own client web base
+URL to make an absolute launch link from the relative platform path.
 
 The mobile app must never contain the bank API key: a mobile binary can be
 inspected and the key authorizes bank-scoped session creation and decision

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 _ALLOWED_ENVIRONMENTS = frozenset({"development", "testing", "staging", "production"})
 
@@ -19,6 +20,10 @@ class MockBankSettings:
     jwks_cache_seconds: float = 300.0
     timestamp_tolerance_seconds: int = 300
     vector_path: Path = Path("tests/vectors/signing_vectors.json")
+    client_web_url: str = "http://localhost:3000"
+    platform_api_url: str = "http://api:8000"
+    platform_api_key: str = ""
+    return_url: str = "https://bank.example.test/return"
 
     @classmethod
     def from_env(cls) -> MockBankSettings:
@@ -32,6 +37,10 @@ class MockBankSettings:
             vector_path=Path(
                 os.getenv("MOCK_BANK_VECTOR_PATH", "tests/vectors/signing_vectors.json")
             ),
+            client_web_url=os.getenv("MOCK_BANK_CLIENT_WEB_URL", "http://localhost:3000"),
+            platform_api_url=os.getenv("MOCK_BANK_PLATFORM_API_URL", "http://api:8000"),
+            platform_api_key=os.getenv("MOCK_BANK_PLATFORM_API_KEY", ""),
+            return_url=os.getenv("MOCK_BANK_RETURN_URL", "https://bank.example.test/return"),
         )
 
     def validate(self) -> None:
@@ -44,6 +53,16 @@ class MockBankSettings:
             raise ValueError(msg)
         if self.timestamp_tolerance_seconds <= 0:
             msg = "MOCK_BANK_TIMESTAMP_TOLERANCE must be positive."
+            raise ValueError(msg)
+        client_web = urlsplit(self.client_web_url)
+        if client_web.scheme not in {"http", "https"} or not client_web.netloc:
+            msg = "MOCK_BANK_CLIENT_WEB_URL must be an absolute HTTP URL."
+            raise ValueError(msg)
+        if client_web.query or client_web.fragment:
+            msg = "MOCK_BANK_CLIENT_WEB_URL cannot contain a query or fragment."
+            raise ValueError(msg)
+        if self.environment != "development" and client_web.scheme != "https":
+            msg = "MOCK_BANK_CLIENT_WEB_URL must use HTTPS outside development."
             raise ValueError(msg)
 
     @property

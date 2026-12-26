@@ -148,11 +148,30 @@ def mock_bank_client(tmp_path: Path) -> Iterator[tuple[TestClient, mock_app.Mock
     db_path = tmp_path / "mock_bank.sqlite3"
     store = MockBankStore(db_path)
     store.initialize()
-    settings = MockBankSettings(environment="development", db_path=db_path)
+    settings = MockBankSettings(
+        environment="development",
+        db_path=db_path,
+        platform_api_key="synthetic-test-bank-key",
+    )
+
+    def fake_platform_session(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "session_id": str(uuid.uuid4()),
+                "expires_at": "2030-01-01T00:00:00Z",
+                "launch_url": f"/client/redeem?token={uuid.uuid4().hex}",
+                "status": "initiated",
+                "reused": False,
+                "launch_token": "not-returned-by-mock-bank",
+            },
+        )
+
     context = mock_app.MockBankContext(
         settings=settings,
         store=store,
         jwks=JwksCache(_JWKS_URL, 300.0, fetcher=lambda: _jwks()),
+        platform_transport=httpx.MockTransport(fake_platform_session),
     )
     mock_app.app.dependency_overrides[mock_app.get_context] = lambda: context
     try:
@@ -279,12 +298,7 @@ def test_webhook_is_idempotent_and_delivery_id_conflicts_are_rejected(
     client, context = mock_bank_client
     payload, raw, _signature, headers = _signed_webhook(outcome="rejected")
     reference = str(payload["client_reference"])
-    assert (
-        client.post(
-            "/applications", json={"client_reference": reference, "failures_remaining": 0}
-        ).status_code
-        == 201
-    )
+    context.store.register_application(client_reference=reference, failures_remaining=0)
 
     first = client.post("/webhook", content=raw, headers=headers)
     assert first.status_code == 200, first.text
@@ -322,7 +336,7 @@ def test_webhook_is_idempotent_and_delivery_id_conflicts_are_rejected(
     assert context.store.attempt_count(headers["X-EKYC-Delivery-Id"]) == 3
 
 
-def test_application_registration_is_idempotent_and_exposes_no_secrets(
+def test_application_registration_creates_a_fresh_application_and_exposes_no_secrets(
     mock_bank_client: tuple[TestClient, Any],
 ) -> None:
     """Re-registering an application keeps its id and resets injected failures."""
@@ -332,14 +346,17 @@ def test_application_registration_is_idempotent_and_exposes_no_secrets(
     assert first.status_code == 201
     second = client.post("/applications", json={"client_reference": "bank-app-7"})
     assert second.status_code == 201
-    assert first.json()["application_id"] == second.json()["application_id"]
+    assert first.json()["application_id"] != second.json()["application_id"]
+    assert first.json()["client_reference"] != second.json()["client_reference"]
+    assert first.json()["session_id"] != second.json()["session_id"]
+    assert first.json()["verification_url"].startswith("http://localhost:3000/client/redeem?")
     assert second.json()["failures_remaining"] == 0
 
     health = client.get("/health")
     assert health.status_code == 200
     assert health.json()["status"] == "ok"
     assert health.json()["environment"] == "development"
-    assert health.json()["counts"]["applications"] == 1
+    assert health.json()["counts"]["applications"] == 2
     assert health.json()["jwks"]["url"] == _JWKS_URL
 
 
@@ -363,12 +380,7 @@ def test_mock_bank_retries_injected_outages_then_accepts(
     client, context = mock_bank_client
     payload, raw, _signature, headers = _signed_webhook()
     reference = str(payload["client_reference"])
-    assert (
-        client.post(
-            "/applications", json={"client_reference": reference, "failures_remaining": 2}
-        ).status_code
-        == 201
-    )
+    context.store.register_application(client_reference=reference, failures_remaining=2)
     codes = [client.post("/webhook", content=raw, headers=headers).status_code for _ in range(3)]
     assert codes == [503, 503, 200]
     assert context.store.attempt_count(headers["X-EKYC-Delivery-Id"]) == 3
@@ -388,14 +400,9 @@ async def test_e2e_consent_decline_is_delivered_and_verified_by_the_mock_bank(
     bank_api_keys: dict[str, str],
 ) -> None:
     """HTTP bank/client calls plus the real outbox produce a verified CANCELLED decision."""
-    mock_client, _context = mock_bank_client
+    mock_client, context = mock_bank_client
     reference = f"e2e-cancel-{uuid.uuid4().hex[:8]}"
-    assert (
-        mock_client.post(
-            "/applications", json={"client_reference": reference, "failures_remaining": 0}
-        ).status_code
-        == 201
-    )
+    context.store.register_application(client_reference=reference, failures_remaining=0)
     created = api_client.post(
         "/bank/sessions",
         json={"client_reference": reference, "return_url": "https://bank-a.example/return"},
@@ -474,14 +481,9 @@ async def test_e2e_signed_webhook_and_tenant_scoped_pull_agree(
     bank_api_keys: dict[str, str],
 ) -> None:
     """A verified decision crosses HTTP pull and independent mock-bank APIs intact."""
-    mock_client, _context = mock_bank_client
+    mock_client, context = mock_bank_client
     reference = f"e2e-verified-{uuid.uuid4().hex[:8]}"
-    assert (
-        mock_client.post(
-            "/applications", json={"client_reference": reference, "failures_remaining": 0}
-        ).status_code
-        == 201
-    )
+    context.store.register_application(client_reference=reference, failures_remaining=0)
     created = api_client.post(
         "/bank/sessions",
         json={"client_reference": reference, "return_url": "https://bank-a.example/return"},

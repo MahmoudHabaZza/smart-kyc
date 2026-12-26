@@ -5,14 +5,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from uuid import uuid4
 
+import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from mock_bank.settings import MockBankSettings
 from mock_bank.store import (
-    ApplicationRecord,
     DecisionConflictError,
     DecisionRecord,
     MockBankStore,
@@ -29,6 +31,7 @@ class MockBankContext:
     settings: MockBankSettings
     store: MockBankStore
     jwks: JwksCache
+    platform_transport: httpx.AsyncBaseTransport | None = None
 
 
 @lru_cache(maxsize=1)
@@ -50,6 +53,7 @@ class ApplicationRequest(BaseModel):
 
     client_reference: str = Field(pattern=CLIENT_REFERENCE_PATTERN)
     failures_remaining: int = Field(default=0, ge=0, le=20)
+    return_url: str | None = Field(default=None, min_length=1, max_length=2048)
 
 
 class ApplicationResponse(BaseModel):
@@ -60,6 +64,9 @@ class ApplicationResponse(BaseModel):
     failures_remaining: int
     attempts: int
     created_at: str
+    session_id: str
+    expires_at: str
+    verification_url: str
 
 
 class WebhookResponse(BaseModel):
@@ -107,8 +114,64 @@ class HealthResponse(BaseModel):
     jwks: dict[str, Any]
 
 
-def _application_response(record: ApplicationRecord) -> ApplicationResponse:
-    return ApplicationResponse(**record.as_dict())
+def _absolute_verification_url(client_web_url: str, launch_path: str) -> str:
+    """Join a platform launch path to the browser app origin without losing encoding."""
+    base = urlsplit(client_web_url)
+    launch = urlsplit(launch_path)
+    if base.scheme not in {"http", "https"} or not base.netloc:
+        raise ValueError("Client web URL must be absolute.")
+    if launch.scheme or launch.netloc or not launch.path.startswith("/"):
+        raise ValueError("Platform launch URL must be a relative absolute-path reference.")
+    query = urlencode(parse_qsl(launch.query, keep_blank_values=True), doseq=True)
+    return urlunsplit((base.scheme, base.netloc, launch.path, query, ""))
+
+
+async def _create_platform_session(
+    context: MockBankContext, client_reference: str, *, api_key: str, return_url: str
+) -> tuple[str, str, str]:
+    if not api_key:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Mock bank platform credentials are not configured.",
+        )
+    try:
+        async with httpx.AsyncClient(
+            base_url=context.settings.platform_api_url.rstrip("/"),
+            timeout=10.0,
+            transport=context.platform_transport,
+        ) as client:
+            response = await client.post(
+                "/bank/sessions",
+                headers={"X-API-Key": api_key},
+                json={
+                    "client_reference": client_reference,
+                    "return_url": return_url,
+                    "language": "ar",
+                },
+            )
+            response.raise_for_status()
+            result = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not create a verification session.",
+        ) from exc
+    launch_path = result.get("launch_url")
+    session_id = result.get("session_id")
+    expires_at = result.get("expires_at")
+    if not all(isinstance(value, str) and value for value in (launch_path, session_id, expires_at)):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Platform returned an incomplete session response.",
+        )
+    try:
+        verification_url = _absolute_verification_url(context.settings.client_web_url, launch_path)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Platform returned an invalid launch path.",
+        ) from exc
+    return session_id, expires_at, verification_url
 
 
 def _summary(record: DecisionRecord) -> DecisionSummary:
@@ -151,6 +214,7 @@ async def health(context: MockBankContext = Depends(get_context)) -> HealthRespo
 async def create_application(
     payload: ApplicationRequest,
     context: MockBankContext = Depends(get_context),
+    x_platform_api_key: str | None = Header(None, alias="X-Platform-API-Key"),
 ) -> ApplicationResponse:
     """Register an opaque application; failure injection requires development."""
     if payload.failures_remaining and not context.settings.failure_injection_allowed:
@@ -158,11 +222,23 @@ async def create_application(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Failure injection is only available in development.",
         )
+    # Every demo launch is distinct, even when a caller repeats a reference.
+    client_reference = f"{payload.client_reference[:64]}-{uuid4().hex}"
     record = context.store.register_application(
-        client_reference=payload.client_reference,
+        client_reference=client_reference,
         failures_remaining=payload.failures_remaining,
     )
-    return _application_response(record)
+    api_key = x_platform_api_key or context.settings.platform_api_key
+    return_url = payload.return_url or context.settings.return_url
+    session_id, expires_at, verification_url = await _create_platform_session(
+        context, record.client_reference, api_key=api_key, return_url=return_url
+    )
+    return ApplicationResponse(
+        **record.as_dict(),
+        session_id=session_id,
+        expires_at=expires_at,
+        verification_url=verification_url,
+    )
 
 
 @app.post("/webhook", response_model=WebhookResponse, summary="Receive a signed decision")
