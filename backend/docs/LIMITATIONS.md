@@ -19,8 +19,13 @@
 - Demo-only keys and mock-data/failure-injection flags must not be production
   credentials or remain enabled in a production configuration.
 - Five PostgreSQL integration tests skip on the host unless the integration
-  flag and PostgreSQL are available. Docker was unreachable in the Step 14
-  session, so current live database state is unknown.
+  flag and PostgreSQL are available. The Step 14.1 Compose suite ran all five
+  successfully; that evidence is local to this session and does not establish
+  production database behavior.
+- The Step 14.1 webhook permanent-failure/requeue smoke failed twice to observe
+  terminal delivery failure, even after extending its wait. Retry/requeue
+  behavior needs a focused diagnosis. The full admin HTTP demo, dependency
+  audit, lock counts and peak outbox lag were not verified in that session.
 
 ## Future work
 

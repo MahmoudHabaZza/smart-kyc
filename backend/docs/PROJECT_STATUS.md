@@ -5,19 +5,23 @@ scope used for it.
 
 ## Current-session verification
 
-- **Verified this session:** masked host suite: 590 passed, 5 PostgreSQL-only
-  tests skipped, 1 deprecation warning.
-- **Verified this session:** `ruff check .`, `ruff format --check .`, and
-  `mypy app mock_bank` pass after the Step 14 runner-format fix; mypy checked
-  152 source files. These are host checks, not container checks.
-- **Verified this session:** `alembic heads` reports `c45a91e8b732 (head)`.
-- **Verified this session:** `docker info` and `docker compose ps` could not
-  connect to the Docker daemon. No container, migration, smoke, load, backup,
-  dependency-audit, or volume-size live gate was run in this session.
-- **Verified this session:** the repository has five uncommitted documentation
-  edits at the time this status was written; see `git status` for exact names.
-- **Verified this session:** current code contains the retention CLI same-loop
-  disposal fix, and the masked host suite includes its regression tests.
+- **Verified on `ebef193` in this session:** the masked Compose suite reported
+  597 passed and 1 warning, including all five PostgreSQL integration tests.
+- **Documented earlier:** host suite 592 passed, 5 skipped; Ruff, format and
+  mypy passed on Step 14 host code.
+- **Verified on `ebef193` in this session:** current migration is
+  `c45a91e8b732`; fresh-database upgrade/check/downgrade/upgrade/check passed.
+- **Verified on `ebef193` in this session:** N=1/2/10 mock-AI runs had 0
+  failures and p95 values 3.553/3.904/10.086 seconds.
+- **Verified on `ebef193` in this session:** backup/restore passed and the
+  restored audit chain was valid (2,205 entries, 0 outbox rows). Role-matrix
+  and log-privacy tests and retention dry-run passed.
+- **Verified on `ebef193` in this session:** seven Compose services were up;
+  API, mock bank and PostgreSQL reported healthy. The webhook permanent-failure
+  / requeue smoke failed twice to reach terminal failure.
+- **Not run this session:** complete admin HTTP demo, dependency audit, idle
+  transaction/advisory lock counts, and peak outbox lag sampling.
+- **Not run this session:** no tag or push has been made yet.
 
 ## Implemented backend scope
 
@@ -58,13 +62,14 @@ scope used for it.
 
 - **Documented earlier:** production AI, government registry and blacklist
   connections are not implemented; real accuracy is not measurable with mocks.
-- **Verified this session:** live PostgreSQL and Compose state could not be
-  checked because Docker was unavailable.
+- **Verified on `ebef193` in this session:** the Compose stack was available;
+  live health and migration state are recorded above.
 - **Documented earlier:** no applicant/reviewer UI or production deployment is
   included. The audit outbox has a pre-chain database trust window, and the
   recorded load run did not sample peak pending age.
-- **Verified this session:** the host PostgreSQL integration tests remain
-  skipped; current live migration, load and backup/restore state is unknown.
+- **Verified on `ebef193` in this session:** migration, load and backup/restore
+  passed; the permanent delivery requeue smoke failed and admin HTTP demo was
+  not run.
 
 ## Handover documents
 

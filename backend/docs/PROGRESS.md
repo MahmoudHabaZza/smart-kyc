@@ -1785,3 +1785,46 @@ are recorded in the execution report; no VHDX was touched.
 - Verified this session: the retention CLI loop fix and masked-runner formatting
   fix were committed separately. With Docker unreachable, no tags were created
   and no push was attempted.
+# Step 14.1 — live verification session (2026-12-26)
+
+Verified on `ebef193` in this session:
+
+- One Compose build was performed. Seven services started; API, mock bank and
+  PostgreSQL reported healthy. Container `alembic current` and `alembic heads`
+  both reported `c45a91e8b732`.
+- The masked Compose suite with `RUN_POSTGRES_INTEGRATION=1` reported 597
+  passed and 1 warning. All five PostgreSQL integration tests ran. A host-side
+  attempt with the flag set reported five errors because it was outside the
+  integration tests' Compose execution context; it is not the container gate.
+- The temporary-database migration cycle passed upgrade, check, downgrade,
+  upgrade, check through `c45a91e8b732`.
+- Mock-AI load: N=1 p50/p95 3.553/3.553 s; N=2 3.859/3.904 s; N=10
+  9.381/10.086 s; each 0 failures and each automated path under 60 s. This says
+  nothing about real models. Outbox health sampled 0 pending / 0.0 s age after
+  N=2 and N=10; CLI drain reported 0 rows. Peak lag and idle-transaction / lock
+  counts were not captured.
+- Happy/tamper, blacklist-ID signed rejection (`automated_checks=false`),
+  consent-declined and government-not-found smokes passed. Government-origin
+  approve/reject/resubmission, ID-origin forgery approval through biometric,
+  liveness rejection, face-ambiguous resubmission, and blacklist-flip approval
+  smokes passed. Successful review smokes passed their tipping-off assertions;
+  blacklist flip also passed signature and cross-bank checks.
+- Webhook outage with one transient failure recovered and passed. The
+  permanent-failure/requeue smoke failed twice with
+  `Outage smoke did not reach a terminal delivery failure.` The retry policy
+  remains unverified by that smoke.
+- Role-matrix and log-privacy tests passed (2). Retention dry-run completed.
+  Backup/restore passed: restored counts matched (39 banks, 29 cases, 29
+  decisions, 2,205 audit rows, 0 outbox rows), restored chain valid, temporary
+  restore database removed. Runtime Pillow was 13.0.0.
+- Admin HTTP demo and dependency audit were NOT RUN. `pip-audit` is absent and
+  installed `uv` does not match the repository's required version. Idle
+  transaction/advisory lock counts and peak outbox age were NOT RUN.
+- Disk free at start: C: 50,721,837,056 bytes; D: 185,509,400,576 bytes. At
+  end: C: 50,735,865,856 bytes; D: 183,791,030,272 bytes. One Compose build.
+  Volumes before/after: document storage 7.675 kB / 259.1 kB; mock bank
+  40.96 kB / 61.44 kB; PostgreSQL 68.15 MB / 71.15 MB; Redis 723.8 kB /
+  12.99 MB.
+
+No final tags are eligible because not every live gate passed. No tag or push
+has been made as of this record.

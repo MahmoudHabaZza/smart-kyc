@@ -1,19 +1,24 @@
 # Backend test and verification report
 
-## Current-session host evidence
+## Current-session evidence — Step 14.1 (2026-12-26)
 
-The required masked runner is `python -m scripts.run_tests`. The final host run
-reported **592 passed, 5 skipped, 1 warning**. The five skips are PostgreSQL
-integration tests requiring `RUN_POSTGRES_INTEGRATION=1`. The synthetic-identity
-and retention subset reported **5 passed**; the focused role-matrix and
-log-privacy subset reported **2 passed**. The combined runner, identity,
-retention, role-matrix and log-privacy subset reported **11 passed**. Ruff
-check, format, and mypy passed after the runner output fix; mypy checked 152
-source files and Ruff reported 240 Python files already formatted.
+Host evidence from the previous Step 14 session remains historical: the masked
+host suite reported **592 passed, 5 skipped, 1 warning**, Ruff and format
+passed, and mypy checked 152 source files. In this session the masked runner
+inside Compose reported **597 passed, 1 warning** with
+`RUN_POSTGRES_INTEGRATION=1`; all five PostgreSQL integration tests ran.
+`alembic current` and `alembic heads` both reported
+`c45a91e8b732 (head)`. The fresh-database migration cycle passed upgrade,
+check, downgrade, upgrade, check.
 
-`alembic heads` reported `c45a91e8b732 (head)` in this session. `docker info`
-and `docker compose ps` could not connect to the daemon, so current-session
-container/live gates are **NOT RUN**.
+The Compose stack had seven services up; API, mock bank and PostgreSQL were
+healthy. The full suite, migration cycle, load checks, selected smokes,
+role-matrix/log-privacy tests, retention dry-run, and backup/restore were run
+in this session. The admin HTTP demo and dependency audit were not run. The
+webhook permanent-failure/requeue smoke failed twice because the harness did
+not observe a terminal delivery failure; the second run used a longer
+smoke-side wait. The dependency audit tool was unavailable (`pip-audit` is not
+installed; the installed `uv` does not satisfy the repository pin).
 
 ## Historical test-count record
 
@@ -48,17 +53,18 @@ all current-session reruns.
 | Ruff format check | PASS | This session: 240 files already formatted. |
 | Mypy `app mock_bank` | PASS | This session: no issues in 152 source files. |
 | Alembic head | PASS | This session: `c45a91e8b732 (head)` from `alembic heads`. |
-| Container suite | NOT RUN | Docker daemon unavailable; latest earlier recorded suite 595 passed. |
-| PostgreSQL integration | NOT RUN | Five tests skipped on host; earlier Compose evidence is in PROGRESS. |
-| Fresh database migration cycle | NOT RUN | Historical Step 13.3 record says upgrade/check/downgrade/upgrade/check passed at `c45a91e8b732`. |
-| Step 11 smokes | NOT RUN | Historical Step 13.3 record says happy/tamper, blacklist ID, consent decline and government-not-found passed. |
-| Review smokes | NOT RUN | Historical Step 13.3 and 2026-12-20 follow-up record review scenarios and blacklist flip passing. |
-| Admin HTTP demo | NOT RUN | Earlier build had an HTTP 500; later Step 13.3 docs record a complete pass. |
-| Role matrix and log privacy | PASS (host tests) | Targeted masked runner: route allowlist and full-flow log-privacy tests passed. |
-| Retention | PASS (host tests) | `tests/test_retention.py` passed in current host suite/subset. Live CLI dry-run/run NOT RUN. |
-| Backup/restore | NOT RUN | Historical Step 13.3 record reports successful restore and valid audit chain. |
-| Dependency audit | NOT RUN | Historical Step 13.3 record reports no known locked dependency advisories; local project package was not indexed. |
-| Pillow | PASS (version inspection) | This session runtime version `13.0.0`; this is not a dependency audit. |
+| Container suite + PostgreSQL integration | PASS | Verified on `ebef193` in this session: 597 passed, 1 warning via masked runner in `api`; five integration tests ran. |
+| Fresh database migration cycle | PASS | Verified on `ebef193`: temporary database upgraded, checked, downgraded, upgraded, checked through `c45a91e8b732`. |
+| Step 11 smokes | PARTIAL | Happy/tamper, blacklist with signed `automated_checks=false`, consent decline and government-not-found passed. |
+| Review smokes | PARTIAL | Government approve/reject/resubmission, ID-forgery approval through biometric, liveness rejection, face-ambiguous resubmission, and blacklist flip passed; webhook permanent-failure/requeue failed to reach terminal failure. Tipping-off checks passed in successful review flows. |
+| Admin HTTP demo | NOT RUN | No complete HTTP demo this session. Earlier Step 13D record documents a bank-create HTTP 500; later pass remains historical. |
+| Role matrix and log privacy | PASS | Verified on `ebef193`: two named tests passed through the masked container runner. |
+| Retention | PASS (dry-run only) | Verified on `ebef193`: retention CLI dry-run completed; output reported 1 blind-index candidate and zero case/document deletions. |
+| Backup/restore | PASS | Verified on `ebef193`: restore counts matched; restored audit chain valid with 2,205 entries and 0 outbox rows; temporary restore database removed. |
+| Dependency audit | NOT RUN | `pip-audit` unavailable; installed `uv` version mismatches the project pin. |
+| Pillow | PASS (version inspection) | Verified on `ebef193`: runtime version `13.0.0`; this is not a dependency audit. |
+| Outbox drain / lag | PARTIAL | CLI drained 0 rows and health reported 0 pending / 0.0 s oldest age after sampled runs; peak lag during each run was not captured. |
+| Idle-in-transaction / advisory locks | NOT RUN | No live count was collected. |
 
 ## Mock-AI load results
 
@@ -71,6 +77,13 @@ Earlier Step 13D recorded N=10 with 3 verified and 7 `AUDIT_LOCK_TIMEOUT`
 failures, elapsed 120.057 s, p50 29.697 s, p95 120.021 s. Pool 30+30 still
 failed 6/10, so the configured pool ceiling alone was not the explanation.
 Exact request ownership and any pool contribution remained unconfirmed.
+
+Verified on `ebef193` in this session, mock AI only: N=1 p50/p95 3.553/3.553
+seconds, 0 failures; N=2 3.859/3.904 seconds, 0 failures; N=10 9.381/10.086
+seconds, 0 failures. Each automated run reported under 60 seconds. Outbox health
+sampling reported zero pending and 0.0 seconds oldest age after the N=2 and
+N=10 runs; the drain CLI reported zero rows. No peak-lag or lock-count sample
+was captured. These numbers say nothing about real models.
 
 ## What tests cannot show
 
