@@ -1,8 +1,13 @@
 # Smart e-KYC Platform — backend
 
 AI-powered remote identity verification for banks (Egyptian national ID).
-This repository is developed **one step per commit**; the current state is
-**Step 13: signed decisions, review, admin/auditor controls and privacy operations**. Automated checks and the decision are backend-triggered only.
+This repository is developed in steps. The backend implements Steps 1–13:
+signed decisions, manual review, admin/auditor controls, privacy operations,
+and the transactional audit outbox. The Step 14 closure work adds handover,
+architecture, traceability, test-report, and limitations documentation. Automated
+checks and decisions are backend-triggered only. Current verification status is
+in [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md); dated evidence is in
+[docs/PROGRESS.md](docs/PROGRESS.md).
 Terminal decisions are signed with Ed25519, delivered through a durable outbox,
 can be pulled by the bank and are independently verified by a dev-only mock bank
 service. Reviewers can inspect cases, approve, reject, request resubmission, poll notifications and view their own action history; see `docs/review.md`.
@@ -181,6 +186,15 @@ so old signatures stay verifiable. No usable key is hard-coded in application
 code, and development-only example keys must be replaced before deployment.
 `mock_bank` receives only the public JWKS URL; it imports nothing from `app`,
 receives no platform secrets and cannot sign anything.
+
+For the local development quick start, keep the full template in
+`backend/.env.example` and copy it to the untracked `.env` file before startup.
+The application requires these six settings to be present even in development:
+`ENCRYPTION_KEYS`, `ENCRYPTION_ACTIVE_KEY_VERSION`, `BLIND_INDEX_KEY`,
+`STORAGE_MASTER_KEYS`, `STORAGE_ACTIVE_KEY_VERSION`, and `AUDIT_HMAC_KEY`.
+The example file contains development-only placeholders for them. Outside
+development, supply operator-managed values and a complete `SIGNING_KEYS` ring
+plus `SIGNING_ACTIVE_KID`; never reuse the example values.
 
 ### AI providers and pipeline (Step 6)
 
@@ -908,11 +922,13 @@ pending cases with `python -m app.modules.review.cli backfill`.
 8. Mock-only biometric stage (single selfie).
 9. Automated completeness, mock blacklist and mock government checks.
 10. Deterministic scoring and final decision engine.
-11. Signed decisions and bank delivery: **Step 11B (current)** — Ed25519
-   signatures, outbox, bank pull, untrusted client redirect and an independent
-   mock bank receiver.
+11. Signed decisions and bank delivery — Ed25519 signatures, decision delivery
+   outbox, bank pull, untrusted client redirect and an independent mock bank.
 12. Manual review, reviewer actions, notifications and history.
-13. Admin/auditor APIs, seed script, retention job and final docs.
+13. Admin/auditor APIs, privacy retention, recovery tools and transactional
+   audit outbox (implemented; see dated verification in `docs/PROGRESS.md`).
+14. Backend closure and Flutter/web handover materials (documentation and
+   synthetic demo tooling; see the Step 14 guides under `docs/`).
 
 ## Step 13 endpoint overview
 
@@ -969,6 +985,22 @@ RTO guarantee; measure restore duration for the deployment before relying on it.
 The mock bank setup entry point is `python -m scripts.setup_mock_bank`. Use
 `docs/operations.md` for the full route inventory, role matrix, rate limits, key
 rotation and recovery procedures.
+
+## Handover and architecture
+
+- `docs/frontend-guide.md` — applicant and reviewer API contract, localized
+  generic messages, state mapping and mock-bank behavior.
+- `docs/api-examples.http` — REST Client examples for bank, client, reviewer
+  and mock-bank calls.
+- `docs/ARCHITECTURE.md` — Mermaid components, flow, state machine, data
+  ownership and documented diagram deviations.
+- `docs/TRACEABILITY.md` — requirement-by-requirement status and evidence.
+- `docs/TEST_REPORT.md` and `docs/LIMITATIONS.md` — dated evidence, what was
+  not measured, and known product/operational limits.
+- `docs/demo-script.md` — mock-backed presenter commands and expected outcomes.
+- `python scripts/make_test_identity.py --write-jpegs <directory>` — create a
+  structurally valid synthetic ID fixture and illustrative JPEGs. Never use
+  the synthetic fixture as a real identity.
 
 The quick-start commands above were run from `backend`: Compose build/start,
 mock-bank setup, the health request, `docker compose ps`, and plain

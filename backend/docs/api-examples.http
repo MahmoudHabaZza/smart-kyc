@@ -1,0 +1,156 @@
+@baseUrl = http://localhost:8000
+@mockBankUrl = http://localhost:9000
+@bankApiKey = {{bankApiKey}}
+@launchToken = {{launchToken}}
+@clientToken = {{clientToken}}
+@reviewerToken = {{reviewerToken}}
+@sessionId = {{sessionId}}
+@caseId = {{caseId}}
+@documentId = {{documentId}}
+@notificationId = {{notificationId}}
+
+### Bank creates a session (bank server only; never ship the key in an app)
+POST {{baseUrl}}/bank/sessions
+X-API-Key: {{bankApiKey}}
+Content-Type: application/json
+
+{
+  "client_reference": "demo-customer-001",
+  "return_url": "https://bank.example.test/ekyc-return",
+  "language": "en"
+}
+
+### Client redeems the one-time launch token
+POST {{baseUrl}}/client/session/redeem
+Content-Type: application/json
+
+{"launch_token":"{{launchToken}}"}
+
+### Client obtains the localized notice
+GET {{baseUrl}}/client/consent-notice?lang=en
+
+### Client records consent
+POST {{baseUrl}}/client/consent
+Authorization: Bearer {{clientToken}}
+Content-Type: application/json
+
+{"decision":"accepted","notice_version":"{{noticeVersion}}"}
+
+### Client submits synthetic personal information
+POST {{baseUrl}}/client/personal-info
+Authorization: Bearer {{clientToken}}
+Content-Type: application/json
+
+{
+  "full_name": "Synthetic Example",
+  "date_of_birth": "2000-01-01",
+  "address": "1 Example Street, Cairo",
+  "national_id": "30001010100011",
+  "gender": "male"
+}
+
+### Client corrects the complete personal information payload
+POST {{baseUrl}}/client/personal-info/correction
+Authorization: Bearer {{clientToken}}
+Content-Type: application/json
+
+{
+  "full_name": "Synthetic Example",
+  "date_of_birth": "2000-01-01",
+  "address": "1 Example Street, Cairo",
+  "national_id": "30001010100011",
+  "gender": "male"
+}
+
+### Client uploads an ID image (choose a local synthetic JPEG in the REST client)
+POST {{baseUrl}}/client/id-document
+Authorization: Bearer {{clientToken}}
+Content-Type: multipart/form-data; boundary=RestClientBoundary
+
+--RestClientBoundary
+Content-Disposition: form-data; name="file"; filename="synthetic-id-front.jpg"
+Content-Type: image/jpeg
+
+< ./synthetic-id-front.jpg
+--RestClientBoundary--
+
+### Client starts biometric capture
+POST {{baseUrl}}/client/biometric/start
+Authorization: Bearer {{clientToken}}
+
+### Client uploads a selfie JPEG
+POST {{baseUrl}}/client/selfie
+Authorization: Bearer {{clientToken}}
+Content-Type: multipart/form-data; boundary=RestClientBoundary
+
+--RestClientBoundary
+Content-Disposition: form-data; name="file"; filename="synthetic-selfie.jpg"
+Content-Type: image/jpeg
+
+< ./synthetic-selfie.jpg
+--RestClientBoundary--
+
+### Client polls progress (recommended every 2–3 seconds while active)
+GET {{baseUrl}}/client/session
+Authorization: Bearer {{clientToken}}
+
+### Bank pulls the final signed decision
+GET {{baseUrl}}/bank/sessions/{{sessionId}}/decision
+X-API-Key: {{bankApiKey}}
+
+### Reviewer lists cases (filters are optional)
+GET {{baseUrl}}/review/cases?status=pending_manual_review&origin=automated&sort=created_at&offset=0&limit=50
+Authorization: Bearer {{reviewerToken}}
+
+### Reviewer inspects a case
+GET {{baseUrl}}/review/cases/{{caseId}}
+Authorization: Bearer {{reviewerToken}}
+
+### Reviewer views one allowed document
+GET {{baseUrl}}/review/cases/{{caseId}}/documents/{{documentId}}/content
+Authorization: Bearer {{reviewerToken}}
+
+### Reviewer approves with a recorded justification (minimum 10 characters)
+POST {{baseUrl}}/review/cases/{{caseId}}/approve
+Authorization: Bearer {{reviewerToken}}
+Content-Type: application/json
+
+{"justification":"Synthetic demo evidence reviewed."}
+
+### Reviewer rejects
+POST {{baseUrl}}/review/cases/{{caseId}}/reject
+Authorization: Bearer {{reviewerToken}}
+Content-Type: application/json
+
+{"justification":"Synthetic demo evidence is not sufficient."}
+
+### Reviewer requests an ID resubmission
+POST {{baseUrl}}/review/cases/{{caseId}}/request-resubmission
+Authorization: Bearer {{reviewerToken}}
+Content-Type: application/json
+
+{"group":"id","justification":"Please upload a clearer synthetic ID image."}
+
+### Reviewer polls notifications (recommended every 15–30 seconds)
+GET {{baseUrl}}/review/notifications?unread_only=true&limit=50
+Authorization: Bearer {{reviewerToken}}
+
+### Reviewer reads a notification
+POST {{baseUrl}}/review/notifications/{{notificationId}}/read
+Authorization: Bearer {{reviewerToken}}
+
+### Reviewer reads their own action history
+GET {{baseUrl}}/review/my-decisions?offset=0&limit=50
+Authorization: Bearer {{reviewerToken}}
+
+### Demo bank receiver health
+GET {{mockBankUrl}}/health
+
+### Demo bank registers a fake opaque application reference
+POST {{mockBankUrl}}/applications
+Content-Type: application/json
+
+{"client_reference":"demo-customer-001","failures_remaining":0}
+
+### Demo bank reads a decision it independently verified
+GET {{mockBankUrl}}/decisions/{{sessionId}}
