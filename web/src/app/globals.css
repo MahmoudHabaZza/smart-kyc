@@ -1,0 +1,259 @@
+@import "tailwindcss";
+:root {
+  color-scheme: light;
+  --ink: #142a33;
+  --muted: #526773;
+  --brand: #087e79;
+  --brand-dark: #07635f;
+  --surface: #fff;
+  --canvas: #f2f7f6;
+  --border: #d6e3e0;
+  --danger: #a12e35;
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  min-height: 100%;
+  margin: 0;
+}
+body {
+  background: var(--canvas);
+  color: var(--ink);
+  font-family:
+    var(--font-cairo-ar), var(--font-cairo-latin), system-ui, sans-serif;
+  font-size: 16px;
+}
+button,
+input,
+select {
+  font: inherit;
+}
+button {
+  cursor: pointer;
+}
+.shell {
+  min-height: 100svh;
+  padding: env(safe-area-inset-top) 1rem env(safe-area-inset-bottom);
+  display: flex;
+  flex-direction: column;
+}
+.topbar {
+  width: min(100%, 720px);
+  margin-inline: auto;
+  padding-block: 1.2rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.brand {
+  font-weight: 800;
+  font-size: 1.1rem;
+}
+.lang {
+  min-height: 44px;
+  padding: 0.5rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--ink);
+}
+main {
+  width: min(100%, 600px);
+  margin: clamp(1.2rem, 6vh, 4rem) auto auto;
+}
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 1.5rem;
+  padding: clamp(1.25rem, 5vw, 2.25rem);
+  box-shadow: 0 16px 45px #16433d0d;
+}
+.eyebrow {
+  color: var(--brand-dark);
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+h1 {
+  font-size: clamp(1.5rem, 5vw, 2.1rem);
+  line-height: 1.35;
+  margin: 0.35rem 0 0.6rem;
+}
+p {
+  line-height: 1.8;
+  color: var(--muted);
+  margin: 0.4rem 0 1rem;
+}
+.stack {
+  display: grid;
+  gap: 1rem;
+}
+.field {
+  display: grid;
+  gap: 0.35rem;
+}
+.field label {
+  font-weight: 700;
+}
+.field input,
+.field select {
+  min-height: 48px;
+  border: 1px solid #9aada9;
+  border-radius: 0.7rem;
+  padding: 0.65rem 0.8rem;
+  background: #fff;
+  color: var(--ink);
+  width: 100%;
+}
+.field input:focus,
+.field select:focus,
+button:focus-visible {
+  outline: 3px solid #51c4bc;
+  outline-offset: 2px;
+}
+.field input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.7rem;
+  margin-top: 1.2rem;
+}
+.btn {
+  min-height: 48px;
+  padding: 0.7rem 1.1rem;
+  border: 0;
+  border-radius: 0.8rem;
+  background: var(--brand);
+  color: white;
+  font-weight: 700;
+}
+.btn:hover {
+  background: var(--brand-dark);
+}
+.btn.secondary {
+  background: #e7f1ef;
+  color: var(--ink);
+  border: 1px solid var(--border);
+}
+.btn.danger {
+  background: #fff;
+  color: #84242b;
+  border: 1px solid #d7a4a7;
+}
+.error {
+  color: var(--danger);
+  font-weight: 700;
+}
+.notice {
+  max-height: 34svh;
+  overflow: auto;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.8rem;
+  white-space: pre-wrap;
+  line-height: 1.9;
+}
+.progress {
+  height: 0.65rem;
+  background: #dceae7;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.progress > span {
+  display: block;
+  height: 100%;
+  background: var(--brand);
+  transition: width 0.2s;
+}
+.camera {
+  width: 100%;
+  aspect-ratio: 4/3;
+  background: #142a33;
+  border-radius: 1rem;
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+.camera video,
+.camera img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.cameraGuide {
+  position: absolute;
+  inset: 12%;
+  border: 2px dashed #fff;
+  border-radius: 0.9rem;
+  pointer-events: none;
+}
+.cameraGuide.oval {
+  inset: 7% 24%;
+  border-radius: 50%;
+}
+.banner {
+  margin-block: 0.5rem;
+  padding: 0.8rem 1rem;
+  border-radius: 0.8rem;
+  background: #fff3d5;
+  color: #5d4300;
+}
+.list {
+  display: grid;
+  gap: 0.75rem;
+  padding: 0;
+  list-style: none;
+}
+.list li {
+  display: flex;
+  gap: 0.65rem;
+  align-items: center;
+}
+.list li:before {
+  content: "";
+  width: 0.65rem;
+  height: 0.65rem;
+  flex: none;
+  border-radius: 50%;
+  background: var(--brand);
+}
+.footer {
+  margin: 2rem auto 1rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+  text-align: center;
+}
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+@media (min-width: 700px) {
+  .card {
+    padding: 2.5rem;
+  }
+  .columns {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
