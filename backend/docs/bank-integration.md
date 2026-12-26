@@ -238,10 +238,11 @@ if (!verify(null, rawBody, key, b64url(signatureHeader))) throw new Error("bad s
 
 `mock_bank` is a dev-only FastAPI service on port `9000` implementing this
 contract with its own SQLite store. It is useful for end-to-end smoke tests;
-it is not a production bank system and never holds platform secrets. It imports
-nothing from `app`, cannot sign payloads and receives only the public JWKS URL,
-so its acceptance is independent evidence that the platform's exported contract
-is complete.
+it is not a production bank system. It imports nothing from `app`, cannot sign
+payloads, and receives the public JWKS URL. Its optional development bank API
+credential authorizes session creation only and is kept server-side. Its
+acceptance is independent evidence that the platform's exported decision
+contract is complete.
 
 ### Ownership and endpoints
 
@@ -257,7 +258,7 @@ idempotently (`scripts/setup_mock_bank.py` runs before Uvicorn):
 | Endpoint | Auth | Result |
 | --- | --- | --- |
 | `GET /health` | none | `status`, environment, counts and JWKS cache diagnostics. |
-| `POST /applications` | none | Register/re-register an opaque reference; `failures_remaining` only in development. |
+| `POST /applications` | demo-only; server credential or `X-Platform-API-Key` | Creates a fresh application reference and platform session; returns `client_reference`, `application_id`, `failures_remaining`, `attempts`, `created_at`, `session_id`, `expires_at`, and absolute `verification_url`. `failures_remaining` only in development. |
 | `POST /webhook` | signed body | `200` accepted or duplicate; `400`/`401` for contract/signature failures. |
 | `GET /decisions` | none | Non-PII summaries, newest first. |
 | `GET /decisions/{session_id}` | none | One decision with `payload`, `signature`, `kid`, `signature_verified`, `delivery_attempts`. |
@@ -266,6 +267,17 @@ An exact retry with the same delivery id returns `2xx` with `status: duplicate`
 and does not create a second decision. A different body with the same delivery
 id returns `400 DELIVERY_CONFLICT`. Missing headers are `400 MISSING_HEADER`
 rather than FastAPI's schema `422`. Invalid deliveries are never persisted.
+
+For the client demo, `POST /applications` creates a new unique
+`client_reference`, calls the unchanged platform `POST /bank/sessions`, and
+joins its relative `launch_url` to `MOCK_BANK_CLIENT_WEB_URL`. The returned
+`verification_url` is ready to open in the client web app. Its token is a
+single-use bearer credential with the platform's short session lifetime; do
+not log or persist it. The mock bank API key is supplied only server-to-server
+and is never included in the response. Configure the development bank key and
+its allow-listed `MOCK_BANK_RETURN_URL` locally. Real banks use their own
+client web base URL when turning the platform's relative launch path into a
+link for their apps.
 
 ### Verification order
 
@@ -293,6 +305,10 @@ rather than FastAPI's schema `422`. Invalid deliveries are never persisted.
 | `MOCK_BANK_JWKS_URL` | `http://api:8000/.well-known/ekyc-keys` | Public keys only. |
 | `MOCK_BANK_JWKS_CACHE_SECONDS` | `300` | Cache TTL. |
 | `MOCK_BANK_TIMESTAMP_TOLERANCE` | `300` | Replay window seconds. |
+| `MOCK_BANK_CLIENT_WEB_URL` | `http://localhost:3000` | Client web base; HTTPS required outside development. |
+| `MOCK_BANK_PLATFORM_API_URL` | `http://api:8000` | Internal platform API URL. |
+| `MOCK_BANK_PLATFORM_API_KEY` | unset | Server-only development bank credential; never returned or logged. |
+| `MOCK_BANK_RETURN_URL` | `https://bank.example.test/return` | Must be allow-listed for the configured development bank. |
 | `MOCK_BANK_VECTOR_PATH` | `tests/vectors/signing_vectors.json` | Shared frozen vectors. |
 
 `POST /applications` with `failures_remaining=N` makes the next N webhook

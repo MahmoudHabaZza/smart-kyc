@@ -6,6 +6,7 @@ import uuid
 from io import BytesIO
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -33,15 +34,33 @@ def mock_bank_receiver(tmp_path: Any) -> Any:
     database = tmp_path / "log-capture-mock-bank.sqlite3"
     store = MockBankStore(database)
     store.initialize()
+
+    def fake_platform_session(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "session_id": str(uuid.uuid4()),
+                "expires_at": "2030-01-01T00:00:00Z",
+                "launch_url": f"/client/redeem?token={uuid.uuid4().hex}",
+                "status": "initiated",
+                "reused": False,
+            },
+        )
+
     context = mock_app.MockBankContext(
-        settings=MockBankSettings(environment="development", db_path=database),
+        settings=MockBankSettings(
+            environment="development",
+            db_path=database,
+            platform_api_key="synthetic-test-bank-key",
+        ),
         store=store,
         jwks=JwksCache("http://api:8000/.well-known/ekyc-keys", 300.0, fetcher=lambda: _jwks()),
+        platform_transport=httpx.MockTransport(fake_platform_session),
     )
     mock_app.app.dependency_overrides[mock_app.get_context] = lambda: context
     try:
         with TestClient(mock_app.app) as client:
-            yield client
+            yield client, context
     finally:
         mock_app.app.dependency_overrides.clear()
 
@@ -56,7 +75,7 @@ async def test_complete_client_flow_logs_do_not_contain_pii_or_secrets(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     api_client: TestClient,
-    mock_bank_receiver: TestClient,
+    mock_bank_receiver: tuple[TestClient, Any],
     bank_api_keys: dict[str, str],
     seeded: dict[str, Any],
     session_factory: async_sessionmaker[AsyncSession],
@@ -68,14 +87,9 @@ async def test_complete_client_flow_logs_do_not_contain_pii_or_secrets(
     from tests.test_step7_id_verification import _upload as upload_id
     from tests.test_step8_client import _upload as upload_selfie
 
-    mock_client = mock_bank_receiver
+    mock_client, mock_bank_context = mock_bank_receiver
     reference = f"log-capture-{uuid.uuid4().hex}"
-    assert (
-        mock_client.post(
-            "/applications", json={"client_reference": reference, "failures_remaining": 0}
-        ).status_code
-        == 201
-    )
+    mock_bank_context.store.register_application(client_reference=reference, failures_remaining=0)
 
     monkeypatch.setattr(tasks, "SessionFactory", session_factory)
     monkeypatch.setattr(tasks, "get_document_store", lambda: document_store)
