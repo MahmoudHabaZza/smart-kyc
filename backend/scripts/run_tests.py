@@ -103,16 +103,13 @@ def main() -> int:
     with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
         exit_code = int(pytest.main(["-q", "--tb=short", *sys.argv[1:]]))
     output = f"{stdout.getvalue()}\n{stderr.getvalue()}"
-    tail, summary, failures = summarize(output, _masked_values())
-    print("--- pytest output (masked, last 40 lines) ---")
-    for line in tail:
-        print(line)
-    print("--- summary ---")
-    print(summary)
+    _tail, summary, failures = summarize(output, _masked_values())
+    print("--- pytest summary (masked) ---")
+    print(summary[:200])
     if failures:
         print("--- failing tests ---")
         for failure in failures:
-            print(failure[:300])
+            print(failure[:200])
     return exit_code
 
 
