@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,6 +17,7 @@ from app.modules.cases.models import CaseStatus, Document, VerificationCase
 from app.modules.client.correction import PersonalInfoCorrection
 from app.modules.decisions.models import Decision
 from app.modules.decisions.service import create_decision
+from app.modules.retention import cli as retention_cli
 from app.modules.retention import service as retention
 from app.modules.review.models import (
     ReviewAction,
@@ -25,6 +28,28 @@ from app.modules.review.models import (
 )
 from app.storage.service import EncryptedFileStore
 from tests.test_step6_pipeline import _seed_case
+
+
+@pytest.mark.asyncio
+async def test_retention_cli_disposes_engine_on_run_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    loops: list[asyncio.AbstractEventLoop] = []
+
+    async def fake_run_retention(*, dry_run: bool) -> dict[str, int]:
+        assert dry_run is True
+        loops.append(asyncio.get_running_loop())
+        return {"cases_erased": 0, "blind_indexes_dropped": 0, "documents_deleted": 0}
+
+    async def fake_dispose() -> None:
+        loops.append(asyncio.get_running_loop())
+
+    monkeypatch.setattr(retention_cli, "run_retention", fake_run_retention)
+    monkeypatch.setattr(retention_cli, "engine", SimpleNamespace(dispose=fake_dispose))
+
+    result = await retention_cli._run(dry_run=True)
+
+    assert result["cases_erased"] == 0
+    assert len(loops) == 2
+    assert loops[0] is loops[1]
 
 
 @pytest.mark.asyncio
