@@ -15,6 +15,10 @@ const base: SessionSnapshot = {
 describe("deriveScreen documented table", () => {
   const rows: [Partial<SessionSnapshot>, string][] = [
     [{ current_step: "consent" }, "consent"],
+    [
+      { session_status: "consumed", current_step: "consent", case_status: null },
+      "consent",
+    ],
     [{ current_step: "personal_info" }, "personal"],
     [{ current_step: "id_verification" }, "id"],
     [{ current_step: "id_verification_in_progress" }, "processing"],

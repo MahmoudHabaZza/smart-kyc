@@ -66,6 +66,8 @@ function ProgressView() {
   );
 }
 
+const redeemedLaunchTokens = new Set<string>();
+
 export default function RedeemPage() {
   const { locale, setLocale, t } = useLocale();
   const queryClient = useQueryClient();
@@ -147,6 +149,12 @@ export default function RedeemPage() {
         live = false;
       };
     }
+    if (redeemedLaunchTokens.has(launch)) {
+      return () => {
+        live = false;
+      };
+    }
+    redeemedLaunchTokens.add(launch);
     setBusy(true);
     api
       .redeem(launch)
@@ -156,8 +164,12 @@ export default function RedeemPage() {
         sessionStorage.setItem("client-session-id", result.session_id);
         setToken(result.access_token);
       })
-      .catch(() => {
+      .catch((err) => {
         if (live) setLaunchBad(true);
+        const code = (err as ApiError).code;
+        if (code !== "SESSION_CONSUMED" && code !== "SESSION_EXPIRED") {
+          redeemedLaunchTokens.delete(launch);
+        }
       })
       .finally(() => {
         if (live) setBusy(false);

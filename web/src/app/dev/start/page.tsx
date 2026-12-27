@@ -37,13 +37,15 @@ export default function DevStart() {
                 setError(t("devError"));
                 return;
               }
-              const result = await response.json();
-              const launch = result.launch_url ?? result.url;
-              if (typeof launch !== "string") {
-                setError(t("devNoLaunch"));
+              const result = (await response.json()) as {
+                verification_url?: unknown;
+              };
+              const verificationUrl = result.verification_url;
+              if (typeof verificationUrl !== "string" || !verificationUrl) {
+                setError(t("devError"));
                 return;
               }
-              location.assign(launch);
+              location.assign(verificationUrl);
             } catch {
               setError(t("devError"));
             } finally {

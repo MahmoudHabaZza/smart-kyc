@@ -92,10 +92,9 @@
   "attemptsError": "No more attempts are available. Return to the bank for help.",
   "wait": "We could not finish this step yet. Wait or try again shortly.",
   "devTitle": "Development verification launch",
-  "devBody": "Create a synthetic application in the local demo service.",
+  "devBody": "Create a synthetic application in the local demo service and open the verification link.",
   "devStart": "Start demo",
   "devBusy": "Starting…",
   "devError": "The local demo service is unavailable. Check its address and try again.",
-  "notFoundTitle": "Not found",
-  "devNoLaunch": "The demo record was created, but the mock service did not return a launch link. See OPEN_QUESTIONS.md."
+  "notFoundTitle": "Not found"
 }
