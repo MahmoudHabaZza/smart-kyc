@@ -5,11 +5,11 @@ const forbidden =
 
 const base = {
   session_id: "synthetic-session",
-  session_status: "linked_to_case",
-  case_status: "ready_for_id_verification",
+  session_status: "linked_to_case" as string,
+  case_status: "ready_for_id_verification" as string | null,
   current_step: "id_verification",
-  retry_counters_remaining: {},
-  biometric_attempts_remaining: { selfie_quality: 3 },
+  retry_counters_remaining: {} as Record<string, number>,
+  biometric_attempts_remaining: { selfie_quality: 3 } as Record<string, number>,
   expires_at: "2099-01-01T00:00:00Z",
   return_url: "https://bank.example.test/return",
   required_action: "UPLOAD_NEW_ID_IMAGE",
