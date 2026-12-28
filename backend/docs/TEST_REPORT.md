@@ -56,10 +56,15 @@ Verified on `a44ab1f` in this session:
   count 0; granted advisory locks 0.
 - Role-matrix and log-privacy tests passed (2).
 - Retention CLI dry-run reported 0 documents, 0 cases, 0 blind indexes.
-- Not run this session: complete admin HTTP demo and dependency audit; the
-  explicit START_BIOMETRIC contract live print was not captured separately
+- Not run this session: complete admin HTTP demo; the explicit
+  START_BIOMETRIC contract live print was not captured separately
   (the happy smoke exercises the biometric start after the ID pass).
 - Backup/restore passed (see verification matrix).
+- Dependency audit: a temporary venv on D: installed `pip-audit` 2.10.1
+  and audited the `uv.lock` set with `uvloop` excluded (uvloop 0.23.0
+  cannot build on Windows). One known vulnerability: pillow 13.0.0
+  (CVE-2026-137940 / GHSA-rr9w-vmjp-9cg9; no fixed version published on
+  PyPI). Full-set resolution was impossible because of uvloop.
 - Disk free at end: C: 50,290,368,512 bytes; D: 169,606,537,216 bytes.
 
 ## Historical test-count record
@@ -105,7 +110,7 @@ all current-session reruns.
 | Role matrix and log privacy | PASS | Verified on `a44ab1f` in this session: two named tests passed through the masked container runner. |
 | Retention | PASS (dry-run only) | Verified on `a44ab1f` in this session: retention CLI dry-run completed; output reported 0 documents deleted, 0 cases erased and 0 blind indexes dropped. |
 | Backup/restore | PASS | Verified in this session: repo `backup_restore.ps1 verify` restored row counts banks=114 cases=78 decisions=77 audit_logs=18267 audit_outbox=0, restored audit chain valid (entries matched), elapsed 5.76 s; temporary database dropped. |
-| Dependency audit | NOT RUN | `pip-audit` unavailable; installed `uv` version mismatches the project pin. |
+| Dependency audit | PARTIAL | Temporary venv on D: installed `pip-audit` 2.10.1; audited the `uv.lock` set with `uvloop` excluded (uvloop 0.23.0 cannot build on Windows). One known vulnerability: pillow 13.0.0 (CVE-2026-137940 / GHSA-rr9w-vmjp-9cg9; no fixed version on PyPI). |
 | Pillow | PASS (version inspection) | Verified on `ebef193`: runtime version `13.0.0`; this is not a dependency audit. |
 | Outbox drain / lag | PASS | Verified on `a44ab1f` in this session: each load run was followed by a drain CLI result of 0 rows, health reported 0 pending / 0.0 s oldest age, and the chain verified (14128 entries checked). Peak lag during each run was not sampled. |
 | Idle-in-transaction / advisory locks | PASS | Verified on `a44ab1f` in this session: idle-in-transaction count 0 and granted advisory locks 0 after the load checks. |
