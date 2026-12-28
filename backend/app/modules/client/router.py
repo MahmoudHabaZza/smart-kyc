@@ -285,7 +285,7 @@ def _required_action(
         return "NONE"
     if case.status is CaseStatus.VERIFIED:
         return "NONE"
-    if case.status is CaseStatus.ID_VERIFICATION_PASSED and case.review_origin == "id":
+    if case.status is CaseStatus.ID_VERIFICATION_PASSED:
         return "START_BIOMETRIC"
     biometric_codes = biometric_failure_codes or []
     if ErrorCode.TOTAL_UPLOAD_LIMIT_EXCEEDED.value in {*failure_codes, *biometric_codes}:

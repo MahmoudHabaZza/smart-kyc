@@ -410,19 +410,21 @@ async def test_review_id_approval_resumes_at_generic_biometric_action(
     assert "review" not in response.text.lower()
 
 
+@pytest.mark.parametrize("review_origin", [None, ReviewOrigin.ID.value])
 async def test_start_biometric_action_is_not_exposed_for_non_review_id_pass(
     api_client: Any,
     session_factory: async_sessionmaker[AsyncSession],
     seeded: dict[str, Any],
+    review_origin: str | None,
 ) -> None:
-    """START_BIOMETRIC is a reviewer continuation, not a general ID result field."""
+    """Biometric start is a generic client action; review origin must not leak."""
     case = await _seed_case(session_factory, seeded["bank_a"])
     async with session_factory() as session:
         with tenant_scope(seeded["bank_a"]):
             stored = await session.get(VerificationCase, case.id)
             assert stored is not None
             stored.status = CaseStatus.ID_VERIFICATION_PASSED
-            stored.review_origin = None
+            stored.review_origin = review_origin
             await session.commit()
 
     response = api_client.get(
@@ -431,10 +433,18 @@ async def test_start_biometric_action_is_not_exposed_for_non_review_id_pass(
     )
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["required_action"] == "WAIT"
+    # Invariant: an active session at biometric_start exposes only the generic
+    # START_BIOMETRIC action, regardless of whether the case passed through
+    # review. It must not expose review origin/reason codes or review outcome.
+    assert body["session_status"] == "linked_to_case"
+    assert body["current_step"] == "biometric_start"
+    assert body["case_status"] == CaseStatus.ID_VERIFICATION_PASSED.value
+    assert body["required_action"] == "START_BIOMETRIC"
+    assert body["verification_outcome"] == "NONE"
     assert_no_internal_automated_terms(body)
     assert "review_origin" not in body
     assert "review_reason_codes" not in body
+    assert "review" not in response.text.lower()
 
 
 @pytest.mark.parametrize(
