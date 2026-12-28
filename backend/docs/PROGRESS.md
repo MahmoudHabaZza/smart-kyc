@@ -1879,3 +1879,4 @@ Verified on `a44ab1f` in this session:
   explicit START_BIOMETRIC contract live print not captured separately.
 - Disk free at build time: C: 50,304,585,728 bytes; D: 171,082,366,976
   bytes. Builds used: 1.
+- Disk free at end: C: 50,290,368,512 bytes; D: 169,606,537,216 bytes.

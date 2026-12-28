@@ -57,6 +57,7 @@ Verified on `a44ab1f` in this session:
   dependency audit; the explicit START_BIOMETRIC contract live print was
   not captured separately (the happy smoke exercises the biometric start
   after the ID pass).
+- Disk free at end: C: 50,290,368,512 bytes; D: 169,606,537,216 bytes.
 
 ## Historical test-count record
 
