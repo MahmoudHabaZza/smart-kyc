@@ -49,7 +49,7 @@ export function ReviewerDocumentImage({
         <button className="reviewer-image-open" type="button" onClick={() => setExpanded(true)} aria-label={rt(titleKey)}>
           {/* Authenticated object URL is memory-only and revoked when this tile unmounts. */}
           {/* eslint-disable-next-line @next/next/no-img-element -- blob: URL from authenticated reviewer API; next/image cannot optimize in-memory blobs */}
-          <img src={url} alt={rt(titleKey)} draggable={false} onDragStart={(event) => event.preventDefault()} referrerPolicy="no-referrer" />
+          <img src={url} alt={rt(titleKey)} draggable={false} onDragStart={(event) => event.preventDefault()} referrerPolicy="no-referrer" onError={() => setFailed(true)} />
         </button>
         <span className="reviewer-image-watermark">{rt("emailWatermark", { email: reviewerEmail })}<br />{new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "short" }).format(new Date())}</span>
       </div>
@@ -63,7 +63,7 @@ export function ReviewerDocumentImage({
             </div>
             <div className="reviewer-lightbox-image">
               {/* eslint-disable-next-line @next/next/no-img-element -- blob: URL from authenticated reviewer API; next/image cannot optimize in-memory blobs */}
-              <img src={url} alt={rt(titleKey)} draggable={false} style={{ transform: `scale(${zoom})` }} onDragStart={(event) => event.preventDefault()} referrerPolicy="no-referrer" />
+              <img src={url} alt={rt(titleKey)} draggable={false} style={{ transform: `scale(${zoom})` }} onDragStart={(event) => event.preventDefault()} referrerPolicy="no-referrer" onError={() => setFailed(true)} />
             </div>
           </div>
         </div>
