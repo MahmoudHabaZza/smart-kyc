@@ -61,6 +61,7 @@ with one case-status override after an upload:
 | `consented` | — | `personal_info` |
 | `personal_info_submitted` | — | `id_verification` |
 | `linked_to_case` | `id_verification_in_progress` | `id_verification_in_progress` |
+| `linked_to_case` | `id_verification_passed` | `biometric_start` |
 | `linked_to_case` | `biometric_awaiting_selfie` | `selfie_capture` |
 | `linked_to_case` | `biometric_verification_in_progress`, `biometric_verification_passed` | `biometric_verification_in_progress` |
 | `linked_to_case` | `automated_verification_in_progress`, `automated_checks_passed`, `decision_in_progress`, `pending_manual_review`, `rejected` | `verification_in_progress` |

@@ -132,13 +132,15 @@ remain. Successful response fields are `document_id`, `case_id`, `case_status`,
 
 ### 6. Start biometric capture and upload a selfie
 
-After `required_action=START_BIOMETRIC`, call `POST /client/biometric/start`.
-Render its `capture_instructions` and `attempts_remaining`. The instructions
-are stable codes; localize them in the app. Upload the selfie as multipart field
-`file` to `POST /client/selfie`. A successful response includes
-`document_id`, `case_id`, `case_status`, `version`, `duplicate_selfie_hash`,
-`selfie_equals_id_image`, and `next_step`. These duplicate/equality flags are
-informational; the client should not decide the outcome from them.
+When `current_step=biometric_start` (and `required_action=START_BIOMETRIC`),
+call `POST /client/biometric/start`. This applies to every active session that
+reaches biometric start. Render its `capture_instructions` and
+`attempts_remaining`. The instructions are stable codes; localize them in the
+app. Upload the selfie as multipart field `file` to `POST /client/selfie`. A
+successful response includes `document_id`, `case_id`, `case_status`, `version`,
+`duplicate_selfie_hash`, `selfie_equals_id_image`, and `next_step`. These
+duplicate/equality flags are informational; the client should not decide the
+outcome from them.
 
 ```json
 {"case_id":"22222222-2222-4222-8222-222222222222","case_status":"biometric_awaiting_selfie","capture_instructions":["CAPTURE_ONE_CLEAR_FACE_SELFIE","LOOK_STRAIGHT_AT_CAMERA","ENSURE_EVEN_LIGHTING","REMOVE_FACE_COVERINGS"],"attempts_remaining":{"selfie_quality":3,"liveness_face_match":3},"idempotent":false}
