@@ -1864,9 +1864,11 @@ Verified on `a44ab1f` in this session:
   `CAPTURE_NEW_SELFIE` client action); blacklist flip on approve (signed
   `BLACKLIST_MATCH` rejection). Every successful review smoke also
   passed cross-bank 404 and tipping-off assertions.
-- The webhook outage with `--webhook-down 2 --requeue-failed` did not
-  reach a terminal delivery failure (`Outage smoke did not reach a
-  terminal delivery failure`).
+- The `--webhook-down 2` retry-then-success smoke passed: `delivery_attempts`
+  was 3 (two injected 503 failures then success), the mock bank decision
+  verified and its signature verified.
+- The long `--webhook-down 8` run with a runtime-only tiny backoff/scan
+  override did not reach a terminal delivery failure in this session.
 - Load checks (mock AI only): n=1 1 flow, p50/p95 4.182/4.182 s, 0
   failures; n=2 p50 4.234/p95 4.237 s, 0 failures; n=10 p50 13.654/p95
   14.374 s, 0 failures; each automated path under 60 s.
@@ -1875,8 +1877,10 @@ Verified on `a44ab1f` in this session:
   transaction 0; granted advisory locks 0.
 - Role-matrix and log-privacy tests passed (2). Retention CLI dry-run
   reported 0 documents, 0 cases, 0 blind indexes.
-- Not run: complete admin HTTP demo, backup/restore, dependency audit;
-  explicit START_BIOMETRIC contract live print not captured separately.
+- Not run: complete admin HTTP demo and dependency audit; the explicit
+  START_BIOMETRIC contract live print not captured separately.
+- Backup/restore passed (row counts matched; restored audit chain valid;
+  elapsed 5.76 s).
 - Disk free at build time: C: 50,304,585,728 bytes; D: 171,082,366,976
   bytes. Builds used: 1.
 - Disk free at end: C: 50,290,368,512 bytes; D: 169,606,537,216 bytes.

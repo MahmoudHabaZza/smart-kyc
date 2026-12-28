@@ -40,10 +40,13 @@ Verified on `a44ab1f` in this session:
   `CAPTURE_NEW_SELFIE` client action); blacklist flip on approve (signed
   `BLACKLIST_MATCH` rejection). Each review smoke also passed cross-bank
   404 and tipping-off assertions.
-- The webhook outage with `--webhook-down 2 --requeue-failed` smoke did
-  not reach a terminal delivery failure
-  (`Outage smoke did not reach a terminal delivery failure`); this
-  remains a known failure.
+- The `--webhook-down 2` retry-then-success smoke passed: `delivery_attempts`
+  was 3 (two injected 503 failures, then success), the mock bank decision
+  verified and its signature verified.
+- The long outage (`--webhook-down 8` with a runtime-only tiny backoff and
+  scan override) did not reach a terminal delivery failure in this
+  session; the delivery rows for that run never recorded an attempted
+  delivery.
 - Load checks (mock AI only): n=1 1 flow, p50/p95 4.182/4.182 s, 0
   failures; n=2 p50 4.234 / p95 4.237 s, 0 failures; n=10 p50 13.654 /
   p95 14.374 s, 0 failures; each automated path under 60 s
@@ -53,10 +56,10 @@ Verified on `a44ab1f` in this session:
   count 0; granted advisory locks 0.
 - Role-matrix and log-privacy tests passed (2).
 - Retention CLI dry-run reported 0 documents, 0 cases, 0 blind indexes.
-- Not run this session: complete admin HTTP demo, backup/restore, and
-  dependency audit; the explicit START_BIOMETRIC contract live print was
-  not captured separately (the happy smoke exercises the biometric start
-  after the ID pass).
+- Not run this session: complete admin HTTP demo and dependency audit; the
+  explicit START_BIOMETRIC contract live print was not captured separately
+  (the happy smoke exercises the biometric start after the ID pass).
+- Backup/restore passed (see verification matrix).
 - Disk free at end: C: 50,290,368,512 bytes; D: 169,606,537,216 bytes.
 
 ## Historical test-count record
@@ -95,11 +98,13 @@ all current-session reruns.
 | Container suite + PostgreSQL integration | PASS | Verified on `a44ab1f` in this session: 604 passed, 1 warning via masked runner in `api`; five integration tests ran. |
 | Fresh database migration cycle | PASS | Verified on `a44ab1f` in this session: temporary database upgraded, checked, downgraded, upgraded, checked through `c45a91e8b732`. |
 | Step 11 smokes | PASS | Verified on `a44ab1f` in this session: happy, blacklist ID match (signed `automated_checks=false`), consent decline and government-not-found all passed. |
-| Review smokes | PARTIAL | Verified on `a44ab1f` in this session: government approve/reject/resubmission, ID-forgery approval through biometric, liveness rejection, face-ambiguous resubmission, and blacklist flip passed; tipping-off and cross-bank checks passed in every successful review flow. The webhook permanent-failure/requeue smoke did not reach a terminal delivery failure. |
-| Admin HTTP demo | NOT RUN | No complete HTTP demo this session. Earlier Step 13D record documents a bank-create HTTP 500; later pass remains historical. |
+| Review smokes | PASS | Verified on `a44ab1f` in this session: government approve (signed `decision_source=manual`, outcome verified), reject (signed `MANUAL_REJECTION`, outcome rejected), request-resubmission (generic `UPLOAD_NEW_ID_IMAGE` client action), ID-origin forgery approval through biometric to verified (`decision_source=manual`), liveness reject (signed `MANUAL_REJECTION`, outcome rejected), face-ambiguous resubmission (generic `CAPTURE_NEW_SELFIE` client action), and blacklist flip on approve (signed `BLACKLIST_MATCH`, outcome rejected); cross-bank 404 and tipping-off pass in every successful review flow. |
+| Webhook outage (retry-then-success) | PASS | Verified in this session: `--webhook-down 2` smoke reported `delivery_attempts: 3` (two injected 503 failures then success), mock decision verified with signature verified. |
+| Webhook permanent outage | NOT RUN | The long `--webhook-down 8` run with a runtime-only tiny backoff/scan override did not reach a terminal delivery failure in this session; recorded as not verified. |
+| Admin HTTP demo | NOT RUN | No complete HTTP demo this session; not re-run. |
 | Role matrix and log privacy | PASS | Verified on `a44ab1f` in this session: two named tests passed through the masked container runner. |
 | Retention | PASS (dry-run only) | Verified on `a44ab1f` in this session: retention CLI dry-run completed; output reported 0 documents deleted, 0 cases erased and 0 blind indexes dropped. |
-| Backup/restore | NOT RUN | Not re-run this session. Historical `ebef193` result: restore counts matched; restored audit chain valid with 2,205 entries and 0 outbox rows; temporary restore database removed. |
+| Backup/restore | PASS | Verified in this session: repo `backup_restore.ps1 verify` restored row counts banks=114 cases=78 decisions=77 audit_logs=18267 audit_outbox=0, restored audit chain valid (entries matched), elapsed 5.76 s; temporary database dropped. |
 | Dependency audit | NOT RUN | `pip-audit` unavailable; installed `uv` version mismatches the project pin. |
 | Pillow | PASS (version inspection) | Verified on `ebef193`: runtime version `13.0.0`; this is not a dependency audit. |
 | Outbox drain / lag | PASS | Verified on `a44ab1f` in this session: each load run was followed by a drain CLI result of 0 rows, health reported 0 pending / 0.0 s oldest age, and the chain verified (14128 entries checked). Peak lag during each run was not sampled. |

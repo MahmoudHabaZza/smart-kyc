@@ -22,9 +22,16 @@ scope used for it.
   was 0 and granted advisory locks were 0.
 - **Verified on `a44ab1f` in this session:** seven Compose services were
   up; API, mock bank and PostgreSQL reported healthy.
-- **Not run this session:** complete admin HTTP demo, backup/restore, and
-  dependency audit; the explicit START_BIOMETRIC contract live print was
-  not captured separately.
+- **Verified on `a44ab1f` in this session:** backup/restore passed
+  (row counts matched: banks=114 cases=78 decisions=77 audit_logs=18267
+  audit_outbox=0; restored audit chain valid; elapsed 5.76 s).
+- **Verified on `a44ab1f` in this session:** the `--webhook-down 2`
+  retry-then-success smoke passed with 3 delivery attempts (two
+  injected 503 failures then success), the mock bank decision verified
+  and its signature verified.
+- **Not run this session:** complete admin HTTP demo and dependency
+  audit; the explicit START_BIOMETRIC contract live print was not
+  captured separately.
 - **Not run this session:** no tag or push has been made yet.
 
 ## Implemented backend scope

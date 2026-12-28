@@ -22,14 +22,19 @@
   flag and PostgreSQL are available. The Step 14.1 Compose suite ran all five
   successfully; that evidence is local to this session and does not establish
   production database behavior.
-- The webhook permanent-failure/requeue smoke failed to reach a terminal
-  delivery failure in the Step 15 session as well; retry/requeue behavior
-  needs a focused diagnosis.
-- The full admin HTTP demo, backup/restore, and dependency audit were not
-  verified in the Step 15 session; the explicit START_BIOMETRIC contract
-  live print was not captured separately.
+- The long webhook outage (`--webhook-down 8` with a runtime-only tiny
+  backoff/scan override) did not reach a terminal delivery failure in
+  the Step 15 session; the retry-then-success case
+  (`--webhook-down 2`) passed with 3 delivery attempts. Permanent
+  failure and requeue for a long outage need a focused diagnosis.
+- The full admin HTTP demo and dependency audit were not verified in
+  the Step 15 session; the explicit START_BIOMETRIC contract live print
+  was not captured separately.
 - The Step 15 load runs did not sample peak pending outbox age; the
   post-run health reported 0 pending / 0.0 s oldest age.
+- Backup/restore passed in the Step 15 session (row counts matched,
+  restored audit chain valid, elapsed 5.76 s); this does not establish
+  production recovery objectives.
 
 ## Future work
 
