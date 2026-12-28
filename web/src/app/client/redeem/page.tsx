@@ -21,6 +21,11 @@ import { errorKey } from "@/lib/errors";
 import { downscaleImage } from "@/lib/image";
 import { motion } from "framer-motion";
 import { PersonalInfoForm } from "@/components/personal-info-form";
+import {
+  BiometricIntro,
+  DEFAULT_CAPTURE_INSTRUCTIONS,
+  instructionText,
+} from "@/components/biometric-intro";
 import Image from "next/image";
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -93,6 +98,7 @@ export default function RedeemPage() {
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const bioStartPending = useRef(false);
   const [offline, setOffline] = useState(false);
   const panel = useRef<HTMLElement>(null);
   const screen = deriveScreen(snapshot);
@@ -284,12 +290,20 @@ export default function RedeemPage() {
       setPhotoUrl("");
     });
   };
-  const beginBio = () =>
-    token &&
+  const beginBio = () => {
+    if (!token || bioStartPending.current) return;
+    bioStartPending.current = true;
     void act(async () => {
-      const result = await api.biometricStart(token);
-      setInstructions(result.capture_instructions);
+      try {
+        const result = await api.biometricStart(token);
+        setInstructions(result.capture_instructions);
+      } catch (err) {
+        // Idempotent endpoint: allow retry on network or generic failure.
+        bioStartPending.current = false;
+        throw err;
+      }
     });
+  };
   const returnToBank = () => {
     const target = safeReturnUrl(snapshot);
     if (!target) return;
@@ -518,6 +532,14 @@ export default function RedeemPage() {
         {captureView("id")}
       </>
     );
+  else if (screen === "biometricStart")
+    body = (
+      <BiometricIntro
+        instructions={instructions}
+        busy={busy}
+        onStart={beginBio}
+      />
+    );
   else if (screen === "selfie" || screen === "selfieRetry")
     body = (
       <>
@@ -534,30 +556,14 @@ export default function RedeemPage() {
           </p>
         )}
         <ul className="list">
-          {(instructions.length
-            ? instructions
-            : [
-                "CAPTURE_ONE_CLEAR_FACE_SELFIE",
-                "LOOK_STRAIGHT_AT_CAMERA",
-                "ENSURE_EVEN_LIGHTING",
-                "REMOVE_FACE_COVERINGS",
-              ]
-          ).map((code) => (
-            <li key={code}>
-              {t(
-                code === "LOOK_STRAIGHT_AT_CAMERA"
-                  ? "inst_straight"
-                  : code === "ENSURE_EVEN_LIGHTING"
-                    ? "inst_light"
-                    : code === "REMOVE_FACE_COVERINGS"
-                      ? "inst_cover"
-                      : "inst_face",
-              )}
-            </li>
-          ))}
+          {(instructions.length ? instructions : DEFAULT_CAPTURE_INSTRUCTIONS).map(
+            (code) => (
+              <li key={code}>{instructionText(t, code)}</li>
+            ),
+          )}
         </ul>
         {screen === "selfie" && !instructions.length ? (
-          <button className="btn" onClick={beginBio}>
+          <button className="btn" disabled={busy} onClick={beginBio}>
             {t("startSelfie")}
           </button>
         ) : (

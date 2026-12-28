@@ -4,6 +4,7 @@ export type Screen =
   | "personal"
   | "id"
   | "processing"
+  | "biometricStart"
   | "selfie"
   | "correction"
   | "idRetry"
@@ -19,6 +20,7 @@ const steps: Record<string, Screen> = {
   personal_info: "personal",
   id_verification: "id",
   id_verification_in_progress: "processing",
+  biometric_start: "biometricStart",
   selfie_capture: "selfie",
   biometric_verification_in_progress: "processing",
   verification_in_progress: "processing",
@@ -74,6 +76,7 @@ const currentSteps = new Set([
   "personal_info",
   "id_verification",
   "id_verification_in_progress",
+  "biometric_start",
   "selfie_capture",
   "biometric_verification_in_progress",
   "verification_in_progress",
@@ -107,9 +110,14 @@ export function deriveScreen(s?: SessionSnapshot | null): Screen {
   )
     return "review";
   if (s.session_status === "cancelled_consent_declined") return "cancelled";
-  if (s.required_action === "WAIT") return "processing";
   if (s.required_action === "CORRECT_PERSONAL_DATA") return "correction";
   if (s.required_action === "UPLOAD_NEW_ID_IMAGE") return "idRetry";
   if (s.required_action === "CAPTURE_NEW_SELFIE") return "selfieRetry";
+  if (
+    s.current_step === "biometric_start" ||
+    s.required_action === "START_BIOMETRIC"
+  )
+    return "biometricStart";
+  if (s.required_action === "WAIT") return "processing";
   return steps[s.current_step] ?? "unknown";
 }

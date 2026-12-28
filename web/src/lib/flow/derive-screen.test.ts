@@ -22,6 +22,18 @@ describe("deriveScreen documented table", () => {
     [{ current_step: "personal_info" }, "personal"],
     [{ current_step: "id_verification" }, "id"],
     [{ current_step: "id_verification_in_progress" }, "processing"],
+    [
+      {
+        session_status: "linked_to_case",
+        case_status: "id_verification_passed",
+        current_step: "biometric_start",
+        required_action: "WAIT",
+        verification_outcome: "NONE",
+      },
+      "biometricStart",
+    ],
+    [{ current_step: "biometric_start" }, "biometricStart"],
+    [{ required_action: "START_BIOMETRIC" }, "biometricStart"],
     [{ current_step: "selfie_capture" }, "selfie"],
     [{ current_step: "biometric_verification_in_progress" }, "processing"],
     [{ current_step: "verification_in_progress" }, "processing"],
@@ -31,6 +43,8 @@ describe("deriveScreen documented table", () => {
       "verified",
     ],
     [{ current_step: "completed" }, "unknown"],
+    [{ current_step: "cancelled" }, "cancelled"],
+    [{ current_step: "expired" }, "expired"],
     [
       {
         current_step: "rejected",
@@ -89,6 +103,7 @@ describe("deriveScreen documented table", () => {
       "personal_info",
       "id_verification",
       "id_verification_in_progress",
+      "biometric_start",
       "selfie_capture",
       "biometric_verification_in_progress",
       "verification_in_progress",
@@ -117,6 +132,7 @@ describe("deriveScreen documented table", () => {
       "personal",
       "id",
       "processing",
+      "biometricStart",
       "selfie",
       "correction",
       "idRetry",
