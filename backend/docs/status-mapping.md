@@ -45,7 +45,7 @@ thresholds are never returned. The exact status → frontend step mapping is in
 | "Ready for ID Verification" | `CaseStatus.READY_FOR_ID_VERIFICATION` | `ready_for_id_verification` | ID upload is possible |
 | "ID Verification In Progress" | `CaseStatus.ID_VERIFICATION_IN_PROGRESS` | `id_verification_in_progress` | Set atomically after a valid upload by the Step 6 hook; no further upload until a resubmission is requested |
 | "Resubmission Required" | `CaseStatus.RESUBMISSION_REQUIRED` | `resubmission_required` | Recoverable failure; retry allowed unless exhausted |
-| "ID Verification Passed" | `CaseStatus.ID_VERIFICATION_PASSED` | `id_verification_passed` | ID stage clean pass; biometric capture may start |
+| "ID Verification Passed" | `CaseStatus.ID_VERIFICATION_PASSED` | `id_verification_passed` | ID stage clean pass; client session reports `current_step=biometric_start`, `required_action=START_BIOMETRIC` and must call `POST /client/biometric/start` |
 | "Biometric Awaiting Selfie" | `CaseStatus.BIOMETRIC_AWAITING_SELFIE` | `biometric_awaiting_selfie` | Entered by `POST /client/biometric/start`; waiting for one selfie |
 | "Biometric Verification In Progress" | `CaseStatus.BIOMETRIC_VERIFICATION_IN_PROGRESS` | `biometric_verification_in_progress` | Set atomically by a valid selfie upload; watchdog can redispatch it |
 | "Biometric Verification Passed" | `CaseStatus.BIOMETRIC_VERIFICATION_PASSED` | `biometric_verification_passed` | Selfie stage clean pass; Step 9 handoff moves on in the same transaction and dispatches after commit |
