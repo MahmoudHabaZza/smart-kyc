@@ -1828,3 +1828,54 @@ Verified on `ebef193` in this session:
 
 No final tags are eligible because not every live gate passed. No tag or push
 has been made as of this record.
+
+
+# Step 15 — final closure session (2026-12-28)
+
+Verified on `a44ab1f` in this session:
+
+- One Compose build (the first in this session; 0 before). Seven services
+  started; API, mock bank and PostgreSQL healthy.
+- `alembic current` and `alembic heads` both reported
+  `c45a91e8b732 (head)`.
+- Masked Compose suite with `RUN_POSTGRES_INTEGRATION=1`: 604 passed,
+  1 warning in 137.04 s; five PostgreSQL integration tests ran.
+- Temporary-database migration cycle passed upgrade, check, downgrade,
+  upgrade, check.
+- Pre-smoke DB checks: idle-in-transaction 0, granted advisory locks 0;
+  audit drain CLI `{"drained": 0}`; outbox pending 0.
+- Mock bank setup output `{"db_path": "/var/lib/mock-bank/mock_bank.sqlite3",
+  "status": "ready"}`; `backend/.env` key names now match
+  `backend/.env.example`; a git-ignored backup copy was kept; only the
+  mock_bank service was recreated.
+- Mock bank launch tests (6) passed: `POST /applications` returns 201
+  with a masked `verification_url`; the single-use token redeems once
+  (200) and then fails (409).
+- Smokes passed: happy; blacklist ID match (signed
+  `automated_checks=false`, reason `BLACKLIST_MATCH`); consent_declined
+  (cancelled, `CONSENT_DECLINED`); government_not_found (pending
+  manual review, `GOV_RECORD_NOT_FOUND`); happy with `--tamper-check`
+  (401 `SIGNATURE_INVALID`, stored outcome unchanged); government-origin
+  approve (signed `decision_source=manual`, outcome verified); reject
+  (signed `MANUAL_REJECTION`); request-resubmission (generic
+  `UPLOAD_NEW_ID_IMAGE` client action); ID-origin forgery approval
+  through biometric to verified with `decision_source=manual`; liveness
+  reject (signed `MANUAL_REJECTION`); face-ambiguous resubmission (generic
+  `CAPTURE_NEW_SELFIE` client action); blacklist flip on approve (signed
+  `BLACKLIST_MATCH` rejection). Every successful review smoke also
+  passed cross-bank 404 and tipping-off assertions.
+- The webhook outage with `--webhook-down 2 --requeue-failed` did not
+  reach a terminal delivery failure (`Outage smoke did not reach a
+  terminal delivery failure`).
+- Load checks (mock AI only): n=1 1 flow, p50/p95 4.182/4.182 s, 0
+  failures; n=2 p50 4.234/p95 4.237 s, 0 failures; n=10 p50 13.654/p95
+  14.374 s, 0 failures; each automated path under 60 s.
+- After each load: drain CLI 0 rows; health 0 pending / 0.0 s oldest
+  age; chain verification valid (14128 entries checked); idle-in-
+  transaction 0; granted advisory locks 0.
+- Role-matrix and log-privacy tests passed (2). Retention CLI dry-run
+  reported 0 documents, 0 cases, 0 blind indexes.
+- Not run: complete admin HTTP demo, backup/restore, dependency audit;
+  explicit START_BIOMETRIC contract live print not captured separately.
+- Disk free at build time: C: 50,304,585,728 bytes; D: 171,082,366,976
+  bytes. Builds used: 1.

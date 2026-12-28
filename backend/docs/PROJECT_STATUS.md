@@ -5,22 +5,26 @@ scope used for it.
 
 ## Current-session verification
 
-- **Verified on `ebef193` in this session:** the masked Compose suite reported
-  597 passed and 1 warning, including all five PostgreSQL integration tests.
-- **Documented earlier:** host suite 592 passed, 5 skipped; Ruff, format and
-  mypy passed on Step 14 host code.
-- **Verified on `ebef193` in this session:** current migration is
+- **Verified on `a44ab1f` in this session:** the masked Compose suite
+  reported 604 passed and 1 warning with
+  `RUN_POSTGRES_INTEGRATION=1`; all five PostgreSQL integration tests ran.
+- **Documented earlier:** host suite 592 passed, 5 skipped; Ruff, format
+  and mypy passed on Step 14 host code.
+- **Verified on `a44ab1f` in this session:** current migration is
   `c45a91e8b732`; fresh-database upgrade/check/downgrade/upgrade/check passed.
-- **Verified on `ebef193` in this session:** N=1/2/10 mock-AI runs had 0
-  failures and p95 values 3.553/3.904/10.086 seconds.
-- **Verified on `ebef193` in this session:** backup/restore passed and the
-  restored audit chain was valid (2,205 entries, 0 outbox rows). Role-matrix
-  and log-privacy tests and retention dry-run passed.
-- **Verified on `ebef193` in this session:** seven Compose services were up;
-  API, mock bank and PostgreSQL reported healthy. The webhook permanent-failure
-  / requeue smoke failed twice to reach terminal failure.
-- **Not run this session:** complete admin HTTP demo, dependency audit, idle
-  transaction/advisory lock counts, and peak outbox lag sampling.
+- **Verified on `a44ab1f` in this session:** N=1/N=2/N=10 mock-AI runs
+  had 0 failures (n=1 p50/p95 4.182/4.182 s; n=2 p50 4.234/p95 4.237 s;
+  n=10 p50 13.654/p95 14.374 s) and each automated path under 60 s.
+- **Verified on `a44ab1f` in this session:** role-matrix and log-privacy
+  tests (2) and retention CLI dry-run (0 documents, 0 cases, 0 blind
+  indexes) passed; after each load the drain CLI reported 0 rows, the
+  audit chain verified (14128 entries checked), idle-in-transaction count
+  was 0 and granted advisory locks were 0.
+- **Verified on `a44ab1f` in this session:** seven Compose services were
+  up; API, mock bank and PostgreSQL reported healthy.
+- **Not run this session:** complete admin HTTP demo, backup/restore, and
+  dependency audit; the explicit START_BIOMETRIC contract live print was
+  not captured separately.
 - **Not run this session:** no tag or push has been made yet.
 
 ## Implemented backend scope
