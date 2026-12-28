@@ -12,6 +12,18 @@ const used: [string, string][] = [
   ["post", "/client/id-document"],
   ["post", "/client/biometric/start"],
   ["post", "/client/selfie"],
+  ["post", "/auth/login"],
+  ["get", "/auth/me"],
+  ["get", "/review/cases"],
+  ["get", "/review/cases/{case_id}"],
+  ["get", "/review/cases/{case_id}/documents/{document_id}/content"],
+  ["post", "/review/cases/{case_id}/approve"],
+  ["post", "/review/cases/{case_id}/reject"],
+  ["post", "/review/cases/{case_id}/request-resubmission"],
+  ["get", "/review/notifications"],
+  ["post", "/review/notifications/{notification_id}/read"],
+  ["post", "/review/notifications/read-all"],
+  ["get", "/review/my-decisions"],
 ];
 const fields: Record<string, string[]> = {
   SessionStatusResponse: [
@@ -82,6 +94,11 @@ const fields: Record<string, string[]> = {
     "selfie_equals_id_image",
     "next_step",
   ],
+  LoginRequest: ["email", "password"],
+  LoginResponse: ["access_token", "token_type", "expires_in"],
+  MeResponse: ["id", "email", "full_name", "role", "bank_id", "is_active"],
+  ReviewActionRequest: ["justification"],
+  ResubmissionRequest: ["justification", "group"],
 };
 const errors: string[] = [];
 for (const [method, path] of used)

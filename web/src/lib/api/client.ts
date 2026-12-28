@@ -4,6 +4,13 @@ import type {
   RedeemResponse,
   SessionSnapshot,
 } from "./types";
+import type {
+  ReviewCaseDetail,
+  ReviewNotificationsResponse,
+  ReviewQueueResponse,
+  ReviewerHistoryResponse,
+  ReviewerProfile,
+} from "./reviewer-types";
 
 const base = "/api/platform";
 export class ApiError extends Error {
@@ -68,10 +75,52 @@ async function request<T>(
         ? numericRetry
         : Math.max(1, Math.ceil((Date.parse(retryHeader) - Date.now()) / 1000))
       : undefined;
+    if (
+      response.status === 401 &&
+      typeof window !== "undefined" &&
+      (path.startsWith("/review/") || path === "/auth/me")
+    )
+      window.dispatchEvent(new Event("reviewer:unauthorized"));
     throw new ApiError(response.status, code, retryAfter, fields);
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
+}
+async function requestBlob(path: string, token: string): Promise<Blob> {
+  let response: Response;
+  try {
+    response = await fetch(`${base}${path}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiError(0, "NETWORK_ERROR");
+  }
+  if (!response.ok) {
+    if (response.status === 401 && typeof window !== "undefined")
+      window.dispatchEvent(new Event("reviewer:unauthorized"));
+    throw new ApiError(response.status, "REQUEST_ERROR");
+  }
+  return response.blob();
+}
+
+export type ReviewQueueQuery = {
+  status: "OPEN" | "RESOLVED";
+  reason_code: string;
+  origin: string;
+  created_from: string;
+  created_to: string;
+  search: string;
+  sort: "created_at" | "age";
+  offset: number;
+  limit: number;
+};
+function queryString(values: object): string {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(values as Record<string, string | number | undefined>))
+    if (value !== undefined && value !== "") query.set(key, String(value));
+  const text = query.toString();
+  return text ? `?${text}` : "";
 }
 export const api = {
   redeem: (launch_token: string) =>
@@ -113,5 +162,71 @@ export const api = {
     const body = new FormData();
     body.set("file", file, "selfie.jpg");
     return request("/client/selfie", { method: "POST", body }, token);
+  },
+  reviewer: {
+    login: (email: string, password: string) =>
+      request<{ access_token: string; token_type: string; expires_in: number }>(
+        "/auth/login",
+        { method: "POST", body: JSON.stringify({ email, password }) },
+      ),
+    me: (token: string) => request<ReviewerProfile>("/auth/me", {}, token),
+    cases: (token: string, filters: ReviewQueueQuery) =>
+      request<ReviewQueueResponse>(
+        `/review/cases${queryString(filters)}`,
+        {},
+        token,
+      ),
+    caseDetail: (token: string, caseId: string) =>
+      request<ReviewCaseDetail>(`/review/cases/${encodeURIComponent(caseId)}`, {}, token),
+    document: (token: string, caseId: string, documentId: string) =>
+      requestBlob(
+        `/review/cases/${encodeURIComponent(caseId)}/documents/${encodeURIComponent(documentId)}/content`,
+        token,
+      ),
+    action: (
+      token: string,
+      caseId: string,
+      action: "approve" | "reject",
+      justification: string,
+    ) =>
+      request<Record<string, unknown>>(
+        `/review/cases/${encodeURIComponent(caseId)}/${action}`,
+        { method: "POST", body: JSON.stringify({ justification }) },
+        token,
+      ),
+    requestResubmission: (
+      token: string,
+      caseId: string,
+      group: "id" | "biometric",
+      justification: string,
+    ) =>
+      request<Record<string, unknown>>(
+        `/review/cases/${encodeURIComponent(caseId)}/request-resubmission`,
+        { method: "POST", body: JSON.stringify({ group, justification }) },
+        token,
+      ),
+    notifications: (token: string, unreadOnly = false, since?: string) =>
+      request<ReviewNotificationsResponse>(
+        `/review/notifications${queryString({ unread_only: unreadOnly ? "true" : "", since, limit: 100 })}`,
+        {},
+        token,
+      ),
+    markNotificationRead: (token: string, notificationId: string) =>
+      request<void>(
+        `/review/notifications/${encodeURIComponent(notificationId)}/read`,
+        { method: "POST" },
+        token,
+      ),
+    markAllNotificationsRead: (token: string) =>
+      request<void>("/review/notifications/read-all", { method: "POST" }, token),
+    history: (
+      token: string,
+      query: { created_from?: string; created_to?: string; offset: number; limit: number },
+    ) =>
+      request<ReviewerHistoryResponse>(
+        `/review/my-decisions${queryString(query)}`,
+        {},
+        token,
+      ),
   },
 };
