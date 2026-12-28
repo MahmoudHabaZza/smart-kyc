@@ -396,7 +396,8 @@ async def test_happy_path_encrypts_ocr_snapshot_and_portrait_crop(
     assert progress["id_current_stage"] == "id_result"
     assert progress["id_failure_codes"] == []
     assert progress["id_mismatched_fields"] == []
-    assert progress["required_action"] == "WAIT"
+    assert progress["current_step"] == "biometric_start"
+    assert progress["required_action"] == "START_BIOMETRIC"
     payload = json.dumps(progress)
     for sensitive in (_VALID_ID, _NAME, _ADDRESS, "storage_key"):
         assert sensitive not in payload
