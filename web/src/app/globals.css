@@ -258,6 +258,113 @@ button:focus-visible {
   }
 }
 
+/* Demo Bank mobile phone frame */
+.db-canvas {
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  padding: 1.5rem 0.75rem;
+  background: radial-gradient(circle at top, #d8eae6 0%, #eef4f3 60%, #e4eeec 100%);
+}
+.db-phone {
+  width: min(100%, 392px);
+  background: #ffffff;
+  border: 1px solid #c7d8d4;
+  border-radius: 2.5rem;
+  box-shadow:
+    0 28px 70px rgba(20, 42, 51, 0.18),
+    0 0 0 8px #142a33;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.db-speaker {
+  width: 5.5rem;
+  height: 0.4rem;
+  border-radius: 999px;
+  background: #142a33;
+  margin: 0.85rem auto 0.35rem;
+}
+.db-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.85rem 1.2rem;
+  border-bottom: 1px solid var(--border);
+  background: #fbfefd;
+}
+.db-brand {
+  font-weight: 800;
+  font-size: 1.05rem;
+  color: var(--brand-dark);
+}
+.db-subbrand {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.db-main {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 1.35rem 1.2rem 1.75rem;
+}
+.db-card {
+  border-radius: 1.4rem;
+  padding: 1.4rem 1.2rem;
+  box-shadow: none;
+}
+.db-card h1 {
+  font-size: 1.4rem;
+}
+.db-primary {
+  width: 100%;
+  margin-top: 0.5rem;
+}
+.db-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+  text-align: center;
+}
+.db-actions {
+  display: grid;
+  gap: 0.65rem;
+  margin-top: 1rem;
+}
+.db-badge {
+  display: inline-block;
+  background: #e3f5ee;
+  color: #0c5f43;
+  border: 1px solid #a9dfc7;
+  border-radius: 999px;
+  padding: 0.35rem 0.8rem;
+  font-weight: 700;
+  font-size: 0.85rem;
+  margin: 0.2rem 0 0.8rem;
+}
+.db-muted {
+  font-size: 0.88rem;
+}
+.db-resume {
+  margin-top: 1.4rem;
+  padding-top: 1.1rem;
+  border-top: 1px solid var(--border);
+}
+.db-resume h2 {
+  font-size: 1.05rem;
+  margin: 0 0 0.25rem;
+}
+.db-home-bar {
+  width: 7rem;
+  height: 0.3rem;
+  border-radius: 999px;
+  background: #142a33;
+  opacity: 0.8;
+  margin: auto auto 0.85rem;
+}
+
 /* Reviewer workspace */
 .reviewer-app {
   min-height: 100svh;
