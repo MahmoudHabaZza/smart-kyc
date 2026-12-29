@@ -17,9 +17,16 @@
 5. The backend default minimum age is 18, but `MIN_AGE_YEARS` is configurable.
    The client mirrors the documented default; the backend remains authoritative
    if an environment overrides it.
-6. The mock bank registers the client return URL as
-   `MOCK_BANK_RETURN_URL` (default `https://bank.example.test/return`). The
-   planned web demo bank stand-in at `/demo-bank` must implement a matching
-   `/return` path (or document a config option) because the redirect is not a
-   decision channel; final decisions must be read from the signed mock bank
-   decision (pull endpoint), not from the browser redirect alone.
+6. Return path of the demo bank: resolved in code (`/return`), with an operator
+   configuration step still required for live use. The platform appends
+   `session_id` and `outcome` to the session's `return_url` (see
+   `client/router.py` `_build_redirect_info`), and the mock bank uses
+   `return_url` from `POST /applications` or its `MOCK_BANK_RETURN_URL`
+   (default `https://bank.example.test/return`). This app implements `/return`
+   outside `[locale]` and reads signed decisions only from mock bank
+   `GET /decisions/{session_id}` (browser redirect query is treated as
+   untrusted hints). For live local demos, `http://localhost:<port>/return`
+   must be added to the bank's `allowed_redirect_urls` and set either as mock
+   bank `MOCK_BANK_RETURN_URL` or as server-only `DEMO_BANK_RETURN_URL` in
+   `web/.env.local`. Live verification of that redirect against the real stack
+   is not yet run.

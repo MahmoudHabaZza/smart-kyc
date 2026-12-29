@@ -1,38 +1,148 @@
-# Demo Bank presenter script
+# Demo Bank presenter guide and reference
 
-The Demo Bank is a web stand-in for the bank's mobile app. It is gated by
-`NEXT_PUBLIC_DEMO_BANK=true` and off by default in production builds.
+The Demo Bank is a web stand-in for a bank's mobile app (mobile phone frame,
+Arabic default with English toggle). It is enabled only when
+`NEXT_PUBLIC_DEMO_BANK=true` **and** the build is not a production build
+(`NODE_ENV !== "production"`). When the flag is unset/false or `NODE_ENV` is
+`production`, `/demo-bank` and `/return` render only a generic not-found screen
+and both `/api/demo-bank/*` route handlers return HTTP 404.
 
-## Steps for each outcome
+## Routes
 
-1. Open `/demo-bank` (default locale) or `/ar/demo-bank`.
-2. The home screen shows a button `Open new account`.
-3. Click it: a server-side route handler calls the mock bank
-   `POST /applications` (server-side env `MOCK_BANK_URL`) and redirects the
-   browser to the returned `verification_url`.
-4. The mock bank registers the client return URL as
-   `MOCK_BANK_RETURN_URL` (default `https://bank.example.test/return`), so
-   the return page path is `/return` (untrusted hints only: `session_id` and
-   `outcome` from the query are ignored for the decision).
-5. The return page polls a server-side route handler for the mock bank
-   `GET /decisions/{session_id}` (with backoff) and shows the result from
-   the SIGNED decision:
-   - verified: show a `signature verified` badge when the mock bank
-     reports it.
-   - rejected: show a generic message only; never reasons.
-   - pending review: keep polling (backoff), allow coming back later.
-   - cancelled: show the cancelled message.
+| Route | Kind | Purpose |
+| --- | --- | --- |
+| `/demo-bank` | Page (`src/app/demo-bank/page.tsx`) | Bank mobile home: `Open new account` (`فتح حساب جديد`) button, plus a resume card when a session id is saved in `sessionStorage`. Not under `[locale]`; language comes from the client `LocaleProvider` (`sessionStorage.locale`, default `ar`). |
+| `/return` | Page (`src/app/return/page.tsx`) | Return URL path the mock bank registers (path component `/return`, outside `[locale]`). Treats query `session_id` and `outcome` as **untrusted hints**, saves the validated `session_id` in `sessionStorage` (`demoBank.sessionId`), and strips the query string with `history.replaceState` to `/return`. Falls back to the `sessionStorage` session id if the query has no valid id. |
+| `/api/demo-bank/applications` (`POST`) | Server route handler (`src/app/api/demo-bank/applications/route.ts`) | Calls mock bank `POST {MOCK_BANK_URL}/applications` with a fresh `client_reference` and `failures_remaining: 0`. Returns only `{ verification_url, session_id }` after validating `verification_url` is an `http(s)` URL and `session_id` matches a safe id pattern. Never forwards bank API keys, never logs the launch URL/token. |
+| `/api/demo-bank/decisions/[sessionId]` (`GET`) | Server route handler (`src/app/api/demo-bank/decisions/[sessionId]/route.ts`) | Calls mock bank `GET {MOCK_BANK_URL}/decisions/{session_id}` server-side. Strips `reason_codes`, `payload`, `summary`, `signature`, `kid`, `canonical_json`, delivery ids and reference fields. Returns only `{ state: "final", outcome: "verified"\|"rejected"\|"cancelled", signatureVerified: boolean }` (from signed payload `outcome` and mock bank `signature_verified === true`), `{ state: "pending" }` (HTTP 404 when the mock bank has no accepted signed webhook yet), `{ state: "unknown" }`, or `{ state: "unavailable" }`. Invalid ids return HTTP 400 without calling upstream. |
 
-## Talking points
+## Environment variables
 
-- The demo bank is mocked: the bank side is the real mock bank service.
-- The browser redirect is not a decision channel; decisions are read from
-  the signed pull decision.
-- Real banks use their own client web base URL to create the absolute
-  launch link.
+| Variable | Scope | Default | Notes |
+| --- | --- | --- | --- |
+| `NEXT_PUBLIC_DEMO_BANK` | Client + server (build-time inlined in client bundles) | `false` / unset (off) | Set to `true` at dev/build time to enable the demo bank UI. Production builds (`NODE_ENV=production`) always refuse the demo bank even if this is `true`. Playwright's dev web server defaults it to `"true"` via `playwright.config.ts` so `npm run test:e2e` works out of the box. |
+| `MOCK_BANK_URL` | Server only (never `NEXT_PUBLIC_*`) | unset (route handlers return 503 `unavailable` when missing) | Base URL of the mock bank service (for local dev `http://127.0.0.1:9000` or `http://localhost:9000`). |
+| `DEMO_BANK_RETURN_URL` | Server only, optional | unset (do not send `return_url`) | Optional per-request `return_url` override sent by `POST /api/demo-bank/applications`. Only set this on the server; never accept it from browser input. |
 
-## Expected screens
+## The return URL and how to point it at this app
 
-- verified, rejected (generic), pending review then reviewer approval,
-  resubmission, session expired, language switch (ar/en), and the mocked
-  bank responses for each.
+What the backend actually registers (read from `backend/mock_bank/README.md`,
+`backend/mock_bank/app.py`, and `backend/app/modules/client/router.py`):
+
+1. `POST /applications` on the mock bank accepts an optional `return_url`; if
+   omitted it uses `MOCK_BANK_RETURN_URL` from the mock bank server environment,
+   which defaults to `https://bank.example.test/return`.
+2. That `return_url` must be an exact entry in the platform bank's
+   `allowed_redirect_urls` (otherwise platform session creation returns 400
+   `REDIRECT_URL_NOT_ALLOWED` and our route handler returns a generic 502).
+3. When the applicant finishes (or cancels/expires) on the client app and the
+   client calls `/client/session/redirect`, the platform builds a 303 redirect
+   to that registered `return_url` with query parameters
+   `session_id=<uuid>` and
+   `outcome=verified|rejected|pending_review|cancelled`.
+
+Because `/return` on `https://bank.example.test` is an external placeholder host,
+for a local browser demo the operator must point the return URL at the host
+serving this Next.js app, using **one** of these two options:
+
+- **Option A (mock bank setting):** configure the mock bank's
+  `MOCK_BANK_RETURN_URL` (and `MOCK_BANK_CLIENT_WEB_URL` if needed) and register
+  the exact same URL in the bank's `allowed_redirect_urls` — e.g.
+  `http://localhost:3000/return` — then leave `DEMO_BANK_RETURN_URL` unset in
+  `web/.env.local`.
+- **Option B (web server override):** set `DEMO_BANK_RETURN_URL` in
+  `web/.env.local` to an exact URL already registered in the bank's
+  `allowed_redirect_urls` (e.g. `DEMO_BANK_RETURN_URL=http://localhost:3000/return`).
+
+Neither option requires Docker changes from this app; changing mock bank or bank
+allow-list configuration is done by the backend/operator side. **Live verification
+of the real redirect back to `http://localhost:3000/return` has not been run in
+this task** (mock bank / backend live runs are a later phase).
+
+## How each outcome is displayed
+
+All decisions come from polling `GET /api/demo-bank/decisions/{sessionId}` with
+backoff **2 s → 4 s → 8 s** (capped at 8 s), stopping on a final outcome and
+pausing timers while the tab is hidden (`document.visibilityState !== "visible"`),
+resuming immediately when visible again. Query `outcome` only chooses between the
+two non-final pending headings; it **never** produces a verified/rejected/cancelled
+result on its own.
+
+- **verified** (`payload.outcome === "verified"`): heading `Your account is ready`
+  / `حسابك جاهز`. The `Signature verified` / `تم التحقق من التوقيع` badge is shown
+  **only** when the mock bank reports `signature_verified: true`.
+- **rejected** (`payload.outcome === "rejected"`): generic message only
+  (`We could not approve your application` / `تعذّر قبول طلبك`). Reason codes are
+  stripped by the server route handler and never rendered or logged, even though
+  the signed platform payload contains them.
+- **pending review / pending** (no signed webhook delivered yet — mock bank 404):
+  if the untrusted redirect hint was `outcome=pending_review` (or a resumed hint
+  stored in `sessionStorage`), shows `Your application is being reviewed` /
+  `طلبك قيد المراجعة` explaining that a bank specialist will review it; otherwise
+  shows a generic not-available-yet message. Keeps polling, offers
+  `Try again now` and `Come back later` (navigates to `/demo-bank`, where the
+  resume card from `sessionStorage` offers `View application status` back to
+  `/return`). When a reviewer later approves/rejects the case, the platform's
+  signed decision reaches the mock bank webhook and the polling loop shows the
+  final verified or rejected outcome.
+- **cancelled** (`payload.outcome === "cancelled"`, e.g. consent declined):
+  shows `Your request was cancelled` / `تم إلغاء طلبك`.
+- **unknown / not-yet-available or upstream error**: unknown payload shape or
+  upstream 5xx/network failure renders a safe generic state with retry and
+  continue-polling; upstream error text is never forwarded.
+
+## What is mocked and what is not
+
+- **Real services (in a live demo):** the mock bank FastAPI service, platform
+  session creation, the applicant verification flow at `/client/redeem`, the
+  reviewer dashboard at `/ar/reviewer`, and Ed25519 signing + mock bank signature
+  verification on the webhook.
+- **Mocked stand-in:** the Demo Bank web pages themselves are a stand-in for the
+  bank's own mobile app frontend. In this task's automated tests, browser API
+  calls are mocked with Playwright `page.route` and unit tests mock `fetch`.
+
+## Presenter walkthrough (live setup)
+
+> Live end-to-end walkthrough against the real stack is **not yet verified** in
+> this task. Automated e2e coverage below uses mocked routes.
+
+1. Start the backend stack and mock bank with a return URL registered in the bank
+   allow-list pointing at this app's origin `/return` (see options above).
+2. Set `MOCK_BANK_URL=http://localhost:9000`, `PLATFORM_API_URL=http://localhost:8000`,
+   `NEXT_PUBLIC_DEMO_BANK=true` in `web/.env.local`, then run `npm run dev`.
+3. Open `http://localhost:3000/demo-bank` and click **Open new account**
+   (or switch to English first with the language button).
+4. Complete the applicant flow; to show **verified**, finish automated checks;
+   to show **pending review → reviewer approval**, leave the case in review and
+   click **Come back later**, approve it in the reviewer dashboard, then return to
+   `/demo-bank` → **View application status** (or leave the tab open) to see the
+   final signed outcome with the signature badge; to show **rejected** (generic)
+   or **cancelled**, decline consent (cancelled) or trigger a terminal rejection
+   (rejected generic message only).
+
+## Verification evidence (this task, automated only)
+
+Run and passed in this task:
+
+- Unit tests for both route handlers with mocked `fetch` (15 tests): success,
+  upstream 404 not-yet-available, upstream 5xx, network failure, missing
+  `MOCK_BANK_URL`, invalid session id, non-http(s) `verification_url`, flag off,
+  and `NODE_ENV=production` refusal. Verified no `reason_codes` or bank key are
+  forwarded.
+- Component tests in `ar` and `en` for verified (with and without signature
+  badge), rejected (with reason codes injected into mocked API response to prove
+  they are not displayed), pending review, pending, cancelled, unknown,
+  unavailable, flag-off, production refusal, language toggle, home launch
+  redirect and `sessionStorage` handling, and untrusted return query handling.
+- Unit tests for 2s/4s/8s polling backoff, stop on final, pause in hidden tabs,
+  and `sessionStorage` persistence/validation.
+- Playwright e2e (`web/e2e/demo-bank.spec.ts`, 7 tests, mocked browser routes):
+  four outcomes including pending review → come back later → resume from
+  `sessionStorage` → verified, signature badge gating, untrusted `outcome` query
+  overridden by signed decision, ar/en switching and `dir` attribute, and
+  unknown/unavailable safe states.
+- Forbidden-word scan on every rendered demo-bank screen in unit, component and
+  Playwright tests: uses the existing applicant forbidden-phrase list
+  (`applicantForbidden` in `src/lib/forbidden-phrases.ts`) **plus** `reason(s)` /
+  `reason_code`, Arabic `سبب` / `سباب`, and raw `SCREAMING_SNAKE_CASE` reason code
+  tokens, and checks no `BLACKLIST` string appears.
