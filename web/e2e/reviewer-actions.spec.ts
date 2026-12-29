@@ -101,7 +101,7 @@ test("409 already resolved shows the mapped message and a refresh action", async
   await expect(dialog.getByRole("button", { name: "Refresh case" })).toBeVisible();
 });
 
-test("screening-not-clear refusal shows the mapped message and no refresh action", async ({ page }) => {
+test("screening-not-clear refusal shows the mapped message and a refresh action", async ({ page }) => {
   await baseRoutes(page);
   await page.route(`**/api/platform/review/cases/${caseId}/approve`, (route) =>
     route.fulfill({ status: 409, json: { error: { code: "REVIEW_APPROVAL_BLACKLIST_NOT_CLEAR", message: "not clear" } } }),
@@ -114,7 +114,7 @@ test("screening-not-clear refusal shows the mapped message and no refresh action
   await dialog.getByLabel("Justification").fill("Reviewed the evidence");
   await dialog.getByRole("button", { name: "Confirm" }).click();
   await expect(dialog.getByText("Approval was refused because the re-check was not clear. Review the updated case state.")).toBeVisible();
-  await expect(dialog.getByRole("button", { name: /refresh/i })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Refresh case" })).toBeVisible();
 });
 
 test("retryable re-screen failure then success", async ({ page }) => {

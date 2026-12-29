@@ -35,3 +35,43 @@
 - Lighthouse measurements and live backend flow are not yet verified.
 - Lighthouse mobile scores were not measured. Browser-based camera capture and
   live upload behavior were not exercised in this session.
+
+## W2 reviewer coverage (this pass)
+
+Inventory (DONE / PARTIAL / MISSING) and the additions made in the last
+test pass:
+
+- Reviewer login with generic failures and lockout message: DONE
+  (`web/e2e/reviewer.spec.ts`).
+- Role guard for the reviewer role only: PARTIAL (`web/src/components/reviewer/auth-gate.test.tsx` added: non-reviewer and inactive profiles route to not-authorized; no Playwright for that path).
+- Inactivity logout: DONE (`web/src/lib/reviewer/use-inactivity-logout.test.tsx`).
+- Queue with URL-synced filters/search/sort/pagination and polling: DONE
+  (`web/src/lib/reviewer/filters.test.ts`).
+- Case detail with side-by-side comparison, stage timeline, score breakdown,
+  gates and risk flags: DONE (`web/e2e/reviewer.spec.ts` opens the case and
+  runs axe on the detail page).
+- Document viewer through blob URLs (revoke on unmount, no download,
+  `draggable=false`, image load error message): PARTIAL
+  (`web/src/components/reviewer/document-image.test.tsx` added).
+- Action dialogs: PARTIAL. Approve success is covered end to end in
+  `web/e2e/reviewer.spec.ts` (test "reviewer can login, view queue, open case,
+  and approve with justification"). New coverage this pass:
+  `web/e2e/reviewer-actions.spec.ts` covers reject success, request
+  resubmission group choice, and 409 already resolved; unit tests cover
+  justification bounds and all documented error-code mappings
+  (`web/src/lib/reviewer/actions.test.ts`, `web/src/lib/reviewer/errors.test.ts`).
+  Still NOT covered: screening-not-clear refusal, case rejected by the
+  re-check, retryable re-screen failure then success, justification too short
+  or too long in the dialog, network error, 401 expiry back to login and
+  return, double-submit protection.
+- Notifications: PARTIAL (`web/src/components/reviewer/notifications.test.tsx`
+  added: polling, unread badge, hidden-tab pause, mark read on item click,
+  mark all read).
+- My decisions: PARTIAL (`web/src/app/[locale]/reviewer/history/page.test.tsx`
+  added: loads my decisions and shows expandable own justification; pagination
+  and date filter not covered).
+- Accessibility: axe on queue and case detail in `web/e2e/reviewer.spec.ts`.
+- Reviewer strings only in the `reviewer` namespace: DONE
+  (`web/src/lib/translations.test.ts`).
+- Forbidden-word scan on every applicant screen: DONE in
+  `web/e2e/applicant-scenarios.spec.ts` and others.
