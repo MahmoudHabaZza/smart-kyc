@@ -100,3 +100,42 @@ test("409 already resolved shows the mapped message and a refresh action", async
   await expect(dialog.getByText("Another reviewer already acted. Refresh this case.")).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Refresh case" })).toBeVisible();
 });
+
+test("screening-not-clear refusal shows the mapped message and no refresh action", async ({ page }) => {
+  await baseRoutes(page);
+  await page.route(`**/api/platform/review/cases/${caseId}/approve`, (route) =>
+    route.fulfill({ status: 409, json: { error: { code: "REVIEW_APPROVAL_BLACKLIST_NOT_CLEAR", message: "not clear" } } }),
+  );
+  await login(page);
+  await page.getByRole("link", { name: "Open case" }).first().click();
+  await page.getByRole("heading", { name: "Case details" }).waitFor();
+  await page.getByRole("button", { name: "Approve" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Justification").fill("Reviewed the evidence");
+  await dialog.getByRole("button", { name: "Confirm" }).click();
+  await expect(dialog.getByText("Approval was refused because the re-check was not clear. Review the updated case state.")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: /refresh/i })).toHaveCount(0);
+});
+
+test("retryable re-screen failure then success", async ({ page }) => {
+  await baseRoutes(page);
+  let calls = 0;
+  await page.route(`**/api/platform/review/cases/${caseId}/approve`, (route) => {
+    calls += 1;
+    if (calls === 1) {
+      return route.fulfill({ status: 503, json: { error: { code: "REVIEW_APPROVAL_RESCREEN_FAILED", message: "recheck failed" } } });
+    }
+    return route.fulfill({ json: { case_id: caseId, status: "approved", resolution: "approved", required_action: "NONE", idempotent: false } });
+  });
+  await login(page);
+  await page.getByRole("link", { name: "Open case" }).first().click();
+  await page.getByRole("heading", { name: "Case details" }).waitFor();
+  await page.getByRole("button", { name: "Approve" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Justification").fill("Reviewed the evidence");
+  await dialog.getByRole("button", { name: "Confirm" }).click();
+  await expect(dialog.getByText("The re-check could not finish. The task remains open; try approval again.")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Retry approval" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Retry approval" }).click();
+  await expect(page.getByRole("heading", { name: "Case details" })).toBeVisible({ timeout: 5000 });
+});
