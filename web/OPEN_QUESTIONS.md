@@ -17,3 +17,9 @@
 5. The backend default minimum age is 18, but `MIN_AGE_YEARS` is configurable.
    The client mirrors the documented default; the backend remains authoritative
    if an environment overrides it.
+6. The mock bank registers the client return URL as
+   `MOCK_BANK_RETURN_URL` (default `https://bank.example.test/return`). The
+   planned web demo bank stand-in at `/demo-bank` must implement a matching
+   `/return` path (or document a config option) because the redirect is not a
+   decision channel; final decisions must be read from the signed mock bank
+   decision (pull endpoint), not from the browser redirect alone.
