@@ -1877,8 +1877,13 @@ Verified on `a44ab1f` in this session:
   transaction 0; granted advisory locks 0.
 - Role-matrix and log-privacy tests passed (2). Retention CLI dry-run
   reported 0 documents, 0 cases, 0 blind indexes.
-- Not run: complete admin HTTP demo and dependency audit; the explicit
-  START_BIOMETRIC contract live print not captured separately.
+- Admin HTTP demo passed this session (throwaway admin created with a
+  password passed only via the exec environment, login, bank and API
+  key creation with the raw key not printed, bank_reviewer creation,
+  scoring config version update 1 -> 2 followed by a stale-version 409,
+  fake mock record, admin stats including outbox metrics, signing-key
+  list, bounded auditor export, and suspension of the throwaway admin).
+- Not run: the explicit START_BIOMETRIC contract live print.
 - Backup/restore passed (row counts matched; restored audit chain valid;
   elapsed 5.76 s).
 - Disk free at build time: C: 50,304,585,728 bytes; D: 171,082,366,976

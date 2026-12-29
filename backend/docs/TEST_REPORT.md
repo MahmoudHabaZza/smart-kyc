@@ -56,8 +56,13 @@ Verified on `a44ab1f` in this session:
   count 0; granted advisory locks 0.
 - Role-matrix and log-privacy tests passed (2).
 - Retention CLI dry-run reported 0 documents, 0 cases, 0 blind indexes.
-- Not run this session: complete admin HTTP demo; the explicit
-  START_BIOMETRIC contract live print was not captured separately
+- Admin HTTP demo passed this session (throwaway admin created with a
+  password passed only via the exec environment, login, bank and API
+  key creation with the raw key not printed, bank_reviewer creation,
+  scoring config version update 1 -> 2 followed by a stale-version 409,
+  fake mock record, admin stats including outbox metrics, signing-key
+  list, bounded auditor export, and suspension of the throwaway admin).
+- Not run this session: the explicit START_BIOMETRIC contract live print
   (the happy smoke exercises the biometric start after the ID pass).
 - Backup/restore passed (see verification matrix).
 - Dependency audit: a temporary venv on D: installed `pip-audit` 2.10.1
@@ -106,7 +111,7 @@ all current-session reruns.
 | Review smokes | PASS | Verified on `a44ab1f` in this session: government approve (signed `decision_source=manual`, outcome verified), reject (signed `MANUAL_REJECTION`, outcome rejected), request-resubmission (generic `UPLOAD_NEW_ID_IMAGE` client action), ID-origin forgery approval through biometric to verified (`decision_source=manual`), liveness reject (signed `MANUAL_REJECTION`, outcome rejected), face-ambiguous resubmission (generic `CAPTURE_NEW_SELFIE` client action), and blacklist flip on approve (signed `BLACKLIST_MATCH`, outcome rejected); cross-bank 404 and tipping-off pass in every successful review flow. |
 | Webhook outage (retry-then-success) | PASS | Verified in this session: `--webhook-down 2` smoke reported `delivery_attempts: 3` (two injected 503 failures then success), mock decision verified with signature verified. |
 | Webhook permanent outage | NOT RUN | The long `--webhook-down 8` run with a runtime-only tiny backoff/scan override did not reach a terminal delivery failure in this session; recorded as not verified. |
-| Admin HTTP demo | NOT RUN | No complete HTTP demo this session; not re-run. |
+| Admin HTTP demo | PASS | Verified in this session: throwaway admin bootstrap (password passed only via the exec env), login, bank + API key creation (raw key not printed; key list works via the returned key), bank_reviewer creation, scoring config version update 1 -> 2 followed by stale-version 409, fake mock record, admin stats including outbox metrics, signing-key list (kid/status only), bounded auditor export (limit=3), and suspension of the throwaway admin (login then 401). |
 | Role matrix and log privacy | PASS | Verified on `a44ab1f` in this session: two named tests passed through the masked container runner. |
 | Retention | PASS (dry-run only) | Verified on `a44ab1f` in this session: retention CLI dry-run completed; output reported 0 documents deleted, 0 cases erased and 0 blind indexes dropped. |
 | Backup/restore | PASS | Verified in this session: repo `backup_restore.ps1 verify` restored row counts banks=114 cases=78 decisions=77 audit_logs=18267 audit_outbox=0, restored audit chain valid (entries matched), elapsed 5.76 s; temporary database dropped. |

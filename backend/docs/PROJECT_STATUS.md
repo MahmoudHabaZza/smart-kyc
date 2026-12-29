@@ -29,9 +29,15 @@ scope used for it.
   retry-then-success smoke passed with 3 delivery attempts (two
   injected 503 failures then success), the mock bank decision verified
   and its signature verified.
-- **Not run this session:** complete admin HTTP demo and dependency
-  audit; the explicit START_BIOMETRIC contract live print was not
-  captured separately.
+- **Verified on `701f66a` in this session:** complete admin HTTP demo
+  (throwaway admin created with a password passed only via the exec
+  environment, login, bank and API key creation with the raw key not
+  printed, bank_reviewer creation, scoring config version update 1 -> 2
+  followed by a stale-version 409, fake mock record, admin stats including
+  outbox metrics, signing-key list, bounded auditor export, and
+  suspension of the throwaway admin).
+- **Not run this session:** the explicit START_BIOMETRIC contract live
+  print; the long webhook permanent outage.
 - **Not run this session:** no tag or push has been made yet.
 
 ## Implemented backend scope

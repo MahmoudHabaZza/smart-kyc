@@ -26,15 +26,29 @@
   backoff/scan override) did not reach a terminal delivery failure in
   the Step 15 session; the retry-then-success case
   (`--webhook-down 2`) passed with 3 delivery attempts. Permanent
-  failure and requeue for a long outage need a focused diagnosis.
-- The full admin HTTP demo and dependency audit were not verified in
-  the Step 15 session; the explicit START_BIOMETRIC contract live print
-  was not captured separately.
+  failure and requeue for a long outage still need a focused diagnosis.
+- The full admin HTTP demo passed in this session (login, bank and API
+  key creation with the raw key not printed, bank_reviewer creation,
+  scoring config version update 1 -> 2 followed by a stale-version 409,
+  fake mock record, admin stats including outbox metrics, signing-key
+  list, bounded auditor export, and suspension of the throwaway admin).
+- The explicit START_BIOMETRIC contract live print was not captured
+  separately; the contract is asserted in
+  `tests/test_review.py` and `tests/test_step7_id_verification.py`.
 - The Step 15 load runs did not sample peak pending outbox age; the
   post-run health reported 0 pending / 0.0 s oldest age.
 - Backup/restore passed in the Step 15 session (row counts matched,
   restored audit chain valid, elapsed 5.76 s); this does not establish
   production recovery objectives.
+- Dependency audit (temporary venv, `pip-audit` 2.10.1, `uv.lock` set
+  with `uvloop` excluded because uvloop 0.23.0 cannot build on Windows)
+  found one known vulnerability: pillow 13.0.0
+  (CVE-2026-137940 / GHSA-rr9w-vmjp-9cg9; no fixed version published on
+  PyPI). Accepted and mitigated: magic-byte type detection, size and
+  pixel caps before decoding, JPEG re-encoding and metadata stripping
+  are enforced in the image pipeline code, with the corresponding
+  image-pipeline hardening tests (recorded 182 passed, 1 warning). The
+  Linux container image includes uvloop.
 
 ## Future work
 
