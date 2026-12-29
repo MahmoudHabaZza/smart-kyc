@@ -1,42 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { messages, reviewerMessages } from "@/i18n";
+import { demoBankMessages, messages, reviewerMessages } from "@/i18n";
 import { errorKey } from "@/lib/errors";
-
-// Specific applicant-forbidden phrases (internal/reviewer vocabulary that must
-// never appear in applicant-facing copy). Use phrase-level patterns with
-// Unicode-aware boundaries so ordinary words (e.g. Arabic "متابعة" = continue)
-// are not flagged.
-const applicantForbidden: { label: string; pattern: RegExp }[] = [
-  // English internal terms
-  { label: "blacklist", pattern: /\bblacklist(?:ed|ing)?\b/iu },
-  { label: "watchlist", pattern: /\bwatch\s*list(?:ed|ing)?\b/iu },
-  { label: "government records/check", pattern: /\bgovernment\s+(?:records?|checks?|databases?|sources?)\b/iu },
-  { label: "government (generic)", pattern: /\bgovernment\b/iu },
-  { label: "screening", pattern: /\bscreen(?:ing|ed)?\b/iu },
-  { label: "security check", pattern: /\bsecurity\s+check\b/iu },
-  { label: "risk score/rating", pattern: /\brisk\s+(?:score|rating|level|assessment)\b/iu },
-  { label: "risk (generic)", pattern: /\brisk\b/iu },
-  { label: "score", pattern: /\bscore\b/iu },
-  { label: "threshold", pattern: /\bthreshold\b/iu },
-  { label: "compliance list", pattern: /\bcompliance\s+list\b/iu },
-  // Arabic internal terms (specific phrases / forms; avoid bare "متابعة")
-  { label: "blacklist (ar)", pattern: /قائمة\s+سوداء/iu },
-  { label: "watchlist (ar)", pattern: /قائمة\s+مراقبة/iu },
-  { label: "government records (ar)", pattern: /سجلات\s+حكومية/iu },
-  { label: "government (ar)", pattern: /جهات?\s+حكومية|حكومي(?:ة|ون)?/iu },
-  { label: "security screening (ar)", pattern: /فحص\s+أمني/iu },
-  { label: "screening/check (ar)", pattern: /فحص\s+أمني|فحص\s+قوائم/iu },
-  { label: "risk (ar)", pattern: /مخاطر|خطورة/iu },
-  { label: "score (ar)", pattern: /درجة\s+(?:المخاطر|التقييم|الائتمان)|نتيجة\s+التقييم/iu },
-  { label: "threshold (ar)", pattern: /عتبة|حد\s+مقبول/iu },
-  { label: "compliance list (ar)", pattern: /قائمة\s+امتثال/iu },
-];
-
-function forbiddenHits(text: string): string[] {
-  return applicantForbidden
-    .filter(({ pattern }) => pattern.test(text))
-    .map(({ label }) => label);
-}
+import { demoBankForbiddenHits, forbiddenHits } from "@/lib/forbidden-phrases";
 
 describe("applicant translation safety", () => {
   it("keeps applicant translations and mapped messages free of internal terminology", () => {
@@ -63,6 +28,14 @@ describe("applicant translation safety", () => {
     for (const locale of Object.keys(messages) as (keyof typeof messages)[]) {
       for (const value of Object.values(messages[locale])) {
         expect(forbiddenHits(String(value))).toEqual([]);
+      }
+    }
+  });
+
+  it("keeps demo bank copy free of internal phrases and decision reasons in ar and en", () => {
+    for (const locale of Object.keys(demoBankMessages) as (keyof typeof demoBankMessages)[]) {
+      for (const [key, value] of Object.entries(demoBankMessages[locale])) {
+        expect(demoBankForbiddenHits(`${key} ${value}`), `${locale}.${key}`).toEqual([]);
       }
     }
   });

@@ -20,21 +20,30 @@ type ReturnState = {
 export function DemoBankReturnClient() {
   const search = useSearchParams();
   const dt = useDemoBankCopy();
+  const rawSessionId = search.get("session_id");
+  const rawOutcome = search.get("outcome");
   const [state, setState] = useState<ReturnState | null>(null);
 
   useEffect(() => {
     // Query parameters are untrusted hints only. They never produce an outcome.
-    const rawId = search.get("session_id");
-    const rawHint = toOutcomeHint(search.get("outcome"));
+    const hint = toOutcomeHint(rawOutcome);
     const stored = readDemoBankSession();
-    const sessionId = isValidSessionId(rawId) ? rawId : stored.sessionId;
-    const outcomeHint = rawHint ?? stored.outcomeHint;
+    const sessionId = isValidSessionId(rawSessionId)
+      ? rawSessionId
+      : stored.sessionId;
+    const outcomeHint = hint ?? stored.outcomeHint;
     if (sessionId) saveDemoBankSession(sessionId, outcomeHint);
     if (window.location.search) {
       window.history.replaceState(null, "", "/return");
     }
-    setState({ sessionId, outcomeHint });
-  }, [search]);
+    setState((previous) =>
+      previous &&
+      previous.sessionId === sessionId &&
+      previous.outcomeHint === outcomeHint
+        ? previous
+        : { sessionId, outcomeHint },
+    );
+  }, [rawSessionId, rawOutcome]);
 
   if (!state) {
     return (
