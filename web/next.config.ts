@@ -4,6 +4,7 @@ import createNextIntlPlugin from "next-intl/plugin";
 const api =
   process.env.PLATFORM_API_URL?.replace(/\/$/, "") ?? "http://127.0.0.1:8000";
 const config: NextConfig = {
+  output: "standalone",
   async rewrites() {
     return [{ source: "/api/platform/:path*", destination: `${api}/:path*` }];
   },
