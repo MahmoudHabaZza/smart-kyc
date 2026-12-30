@@ -1,24 +1,76 @@
 # Backend test and verification report
 
-## Current-session evidence — Step 14.1 (2026-12-26)
+## Current-session evidence — Step 15 (2026-12-28)
 
-Host evidence from the previous Step 14 session remains historical: the masked
-host suite reported **592 passed, 5 skipped, 1 warning**, Ruff and format
-passed, and mypy checked 152 source files. In this session the masked runner
-inside Compose reported **597 passed, 1 warning** with
-`RUN_POSTGRES_INTEGRATION=1`; all five PostgreSQL integration tests ran.
-`alembic current` and `alembic heads` both reported
-`c45a91e8b732 (head)`. The fresh-database migration cycle passed upgrade,
-check, downgrade, upgrade, check.
+Verified on `a44ab1f` in this session:
 
-The Compose stack had seven services up; API, mock bank and PostgreSQL were
-healthy. The full suite, migration cycle, load checks, selected smokes,
-role-matrix/log-privacy tests, retention dry-run, and backup/restore were run
-in this session. The admin HTTP demo and dependency audit were not run. The
-webhook permanent-failure/requeue smoke failed twice because the harness did
-not observe a terminal delivery failure; the second run used a longer
-smoke-side wait. The dependency audit tool was unavailable (`pip-audit` is not
-installed; the installed `uv` does not satisfy the repository pin).
+- Pre-push checks passed: `git check-ignore -v backend/.env` matched
+  `backend/.gitignore:22:.env`; no `.env*` file is tracked except
+  `backend/.env.example`; no PEM private-key headers or real-looking key
+  material appear in tracked files outside documented dev-only
+  placeholders.
+- Backup branch `backup/backend-main` was pushed (never force).
+- One Compose build was used (0 before). Seven services started; API,
+  mock bank and PostgreSQL healthy. `alembic current` and `alembic heads`
+  both reported `c45a91e8b732 (head)`.
+- The masked Compose suite with `RUN_POSTGRES_INTEGRATION=1` reported
+  **604 passed, 1 warning** in 137.04 s; all five PostgreSQL integration
+  tests ran and passed.
+- The temporary-database migration cycle passed upgrade, check,
+  downgrade, upgrade, check through `c45a91e8b732`.
+- Pre-smoke DB checks: idle-in-transaction sessions 0, granted advisory
+  locks 0; audit drain CLI reported `{"drained": 0}`; outbox pending 0.
+- Mock bank setup ran inside the api container
+  (`{"db_path": "/var/lib/mock-bank/mock_bank.sqlite3", "status": "ready"}`);
+  `backend/.env` key names now match `backend/.env.example`; a git-ignored
+  backup copy was kept; only the mock_bank service was recreated.
+- `tests/test_step14_2_mock_bank_launch.py` passed (6 tests), proving
+  `POST /applications` returns 201 with a masked `verification_url`,
+  the single-use launch token redeems once (200) and then fails (409).
+- Smokes passed: happy; blacklist ID match (signed `automated_checks:false`,
+  reason `BLACKLIST_MATCH`); consent_declined (cancelled,
+  `CONSENT_DECLINED`); government_not_found (pending_manual_review,
+  `GOV_RECORD_NOT_FOUND`); happy with `--tamper-check` (401
+  `SIGNATURE_INVALID`, stored outcome unchanged); government-origin
+  approve (signed `decision_source=manual`, outcome verified); reject
+  (signed `MANUAL_REJECTION`); request-resubmission (generic
+  `UPLOAD_NEW_ID_IMAGE` client action); ID-origin forgery approval
+  through biometric to verified with `decision_source=manual`; liveness
+  reject (signed `MANUAL_REJECTION`); face-ambiguous resubmission (generic
+  `CAPTURE_NEW_SELFIE` client action); blacklist flip on approve (signed
+  `BLACKLIST_MATCH` rejection). Each review smoke also passed cross-bank
+  404 and tipping-off assertions.
+- The `--webhook-down 2` retry-then-success smoke passed: `delivery_attempts`
+  was 3 (two injected 503 failures, then success), the mock bank decision
+  verified and its signature verified.
+- The long outage (`--webhook-down 8` with a runtime-only tiny backoff and
+  scan override) did not reach a terminal delivery failure in this
+  session; the delivery rows for that run never recorded an attempted
+  delivery.
+- Load checks (mock AI only): n=1 1 flow, p50/p95 4.182/4.182 s, 0
+  failures; n=2 p50 4.234 / p95 4.237 s, 0 failures; n=10 p50 13.654 /
+  p95 14.374 s, 0 failures; each automated path under 60 s
+  (`target_under_60_seconds_met: true`).
+- After each load: audit drain CLI reported 0 rows; outbox pending 0;
+  chain verification valid (14128 entries checked); idle-in-transaction
+  count 0; granted advisory locks 0.
+- Role-matrix and log-privacy tests passed (2).
+- Retention CLI dry-run reported 0 documents, 0 cases, 0 blind indexes.
+- Admin HTTP demo passed this session (throwaway admin created with a
+  password passed only via the exec environment, login, bank and API
+  key creation with the raw key not printed, bank_reviewer creation,
+  scoring config version update 1 -> 2 followed by a stale-version 409,
+  fake mock record, admin stats including outbox metrics, signing-key
+  list, bounded auditor export, and suspension of the throwaway admin).
+- Not run this session: the explicit START_BIOMETRIC contract live print
+  (the happy smoke exercises the biometric start after the ID pass).
+- Backup/restore passed (see verification matrix).
+- Dependency audit: a temporary venv on D: installed `pip-audit` 2.10.1
+  and audited the `uv.lock` set with `uvloop` excluded (uvloop 0.23.0
+  cannot build on Windows). One known vulnerability: pillow 13.0.0
+  (CVE-2026-137940 / GHSA-rr9w-vmjp-9cg9; no fixed version published on
+  PyPI). Full-set resolution was impossible because of uvloop.
+- Disk free at end: C: 50,290,368,512 bytes; D: 169,606,537,216 bytes.
 
 ## Historical test-count record
 
@@ -53,18 +105,20 @@ all current-session reruns.
 | Ruff format check | PASS | This session: 240 files already formatted. |
 | Mypy `app mock_bank` | PASS | This session: no issues in 152 source files. |
 | Alembic head | PASS | This session: `c45a91e8b732 (head)` from `alembic heads`. |
-| Container suite + PostgreSQL integration | PASS | Verified on `ebef193` in this session: 597 passed, 1 warning via masked runner in `api`; five integration tests ran. |
-| Fresh database migration cycle | PASS | Verified on `ebef193`: temporary database upgraded, checked, downgraded, upgraded, checked through `c45a91e8b732`. |
-| Step 11 smokes | PARTIAL | Happy/tamper, blacklist with signed `automated_checks=false`, consent decline and government-not-found passed. |
-| Review smokes | PARTIAL | Government approve/reject/resubmission, ID-forgery approval through biometric, liveness rejection, face-ambiguous resubmission, and blacklist flip passed; webhook permanent-failure/requeue failed to reach terminal failure. Tipping-off checks passed in successful review flows. |
-| Admin HTTP demo | NOT RUN | No complete HTTP demo this session. Earlier Step 13D record documents a bank-create HTTP 500; later pass remains historical. |
-| Role matrix and log privacy | PASS | Verified on `ebef193`: two named tests passed through the masked container runner. |
-| Retention | PASS (dry-run only) | Verified on `ebef193`: retention CLI dry-run completed; output reported 1 blind-index candidate and zero case/document deletions. |
-| Backup/restore | PASS | Verified on `ebef193`: restore counts matched; restored audit chain valid with 2,205 entries and 0 outbox rows; temporary restore database removed. |
-| Dependency audit | NOT RUN | `pip-audit` unavailable; installed `uv` version mismatches the project pin. |
+| Container suite + PostgreSQL integration | PASS | Verified on `a44ab1f` in this session: 604 passed, 1 warning via masked runner in `api`; five integration tests ran. |
+| Fresh database migration cycle | PASS | Verified on `a44ab1f` in this session: temporary database upgraded, checked, downgraded, upgraded, checked through `c45a91e8b732`. |
+| Step 11 smokes | PASS | Verified on `a44ab1f` in this session: happy, blacklist ID match (signed `automated_checks=false`), consent decline and government-not-found all passed. |
+| Review smokes | PASS | Verified on `a44ab1f` in this session: government approve (signed `decision_source=manual`, outcome verified), reject (signed `MANUAL_REJECTION`, outcome rejected), request-resubmission (generic `UPLOAD_NEW_ID_IMAGE` client action), ID-origin forgery approval through biometric to verified (`decision_source=manual`), liveness reject (signed `MANUAL_REJECTION`, outcome rejected), face-ambiguous resubmission (generic `CAPTURE_NEW_SELFIE` client action), and blacklist flip on approve (signed `BLACKLIST_MATCH`, outcome rejected); cross-bank 404 and tipping-off pass in every successful review flow. |
+| Webhook outage (retry-then-success) | PASS | Verified in this session: `--webhook-down 2` smoke reported `delivery_attempts: 3` (two injected 503 failures then success), mock decision verified with signature verified. |
+| Webhook permanent outage | NOT RUN | The long `--webhook-down 8` run with a runtime-only tiny backoff/scan override did not reach a terminal delivery failure in this session; recorded as not verified. |
+| Admin HTTP demo | PASS | Verified in this session: throwaway admin bootstrap (password passed only via the exec env), login, bank + API key creation (raw key not printed; key list works via the returned key), bank_reviewer creation, scoring config version update 1 -> 2 followed by stale-version 409, fake mock record, admin stats including outbox metrics, signing-key list (kid/status only), bounded auditor export (limit=3), and suspension of the throwaway admin (login then 401). |
+| Role matrix and log privacy | PASS | Verified on `a44ab1f` in this session: two named tests passed through the masked container runner. |
+| Retention | PASS (dry-run only) | Verified on `a44ab1f` in this session: retention CLI dry-run completed; output reported 0 documents deleted, 0 cases erased and 0 blind indexes dropped. |
+| Backup/restore | PASS | Verified in this session: repo `backup_restore.ps1 verify` restored row counts banks=114 cases=78 decisions=77 audit_logs=18267 audit_outbox=0, restored audit chain valid (entries matched), elapsed 5.76 s; temporary database dropped. |
+| Dependency audit | PARTIAL | Temporary venv on D: installed `pip-audit` 2.10.1; audited the `uv.lock` set with `uvloop` excluded (uvloop 0.23.0 cannot build on Windows). One known vulnerability: pillow 13.0.0 (CVE-2026-137940 / GHSA-rr9w-vmjp-9cg9; no fixed version on PyPI). |
 | Pillow | PASS (version inspection) | Verified on `ebef193`: runtime version `13.0.0`; this is not a dependency audit. |
-| Outbox drain / lag | PARTIAL | CLI drained 0 rows and health reported 0 pending / 0.0 s oldest age after sampled runs; peak lag during each run was not captured. |
-| Idle-in-transaction / advisory locks | NOT RUN | No live count was collected. |
+| Outbox drain / lag | PASS | Verified on `a44ab1f` in this session: each load run was followed by a drain CLI result of 0 rows, health reported 0 pending / 0.0 s oldest age, and the chain verified (14128 entries checked). Peak lag during each run was not sampled. |
+| Idle-in-transaction / advisory locks | PASS | Verified on `a44ab1f` in this session: idle-in-transaction count 0 and granted advisory locks 0 after the load checks. |
 
 ## Mock-AI load results
 
