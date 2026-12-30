@@ -1,0 +1,17 @@
+node_modules
+.next
+.env*
+.git
+.gitignore
+Dockerfile
+.dockerignore
+e2e
+test-results
+playwright-report
+coverage
+**/*.test.ts
+**/*.test.tsx
+docs
+README.md
+OPEN_QUESTIONS.md
+tsconfig.tsbuildinfo
