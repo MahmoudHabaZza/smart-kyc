@@ -1889,3 +1889,45 @@ Verified on `a44ab1f` in this session:
 - Disk free at build time: C: 50,304,585,728 bytes; D: 171,082,366,976
   bytes. Builds used: 1.
 - Disk free at end: C: 50,290,368,512 bytes; D: 169,606,537,216 bytes.
+
+## Step 15.3 — permanent outage root cause, fix and final tags (2026-12-30)
+
+Verified on `main` in the `D:\temp\opencode\smart-kyc-main` worktree:
+
+- Root cause of the three stalled long-outage runs was a real bug, not a
+  harness limitation. `deliver_one` in `app/modules/delivery/service.py`
+  and `requeue` in `app/modules/delivery/cli.py` committed the
+  tenant-scoped `DecisionDelivery` row outside `platform_scope()`. On
+  PostgreSQL the audit outbox defers its flush until commit, so the tenant
+  write guard raised `MissingTenantContextError` during commit and rolled
+  back every delivery attempt; rows stayed `processing` with `attempts=0`.
+  Reproduced directly with `claim_and_deliver_due()` inside the API
+  container (`MissingTenantContextError` at `app/db/tenancy.py:136`).
+- Beat scheduled and worker executed `deliver_due_decisions` every 1 s
+  with the runtime override; the mock bank's `failures_remaining` counter
+  was armed (8). All three containers (api, worker, beat) reported the
+  same valid delivery settings (`0.1 / 0.5 / 1.0 / 8`).
+- Fix (one build): wrap commit in `platform_scope()` in `deliver_one` and
+  `requeue`, register all ORM models in the standalone CLI
+  (`import app.main`), fix `smoke_flow.py` requeue call to pass
+  `api_key=raw_key`, and add regression test
+  `test_deliver_one_commits_inside_platform_scope_with_deferred_audit_flush`.
+- Live permanent outage PASS with the tiny backoff/scan runtime override:
+  `python -m scripts.smoke_flow happy --via-mock-bank --webhook-down 8
+  --requeue-failed` reported `delivery_status_before_requeue:
+  permanent_failure`, `delivery_attempts: 9`, `delivery_requeue_status:
+  sent`, `pull_final.state: FINAL`, `signature_verified: true`.
+- Exhaustion tests with `RUN_POSTGRES_INTEGRATION=1`: 4 named tests passed
+  (including `test_exhausted_transient_delivery_becomes_requeueable_permanent_failure`
+  and the new regression test); full Step 11 file 44 passed, 1 warning.
+- Standalone CLI check on a fresh exhausted delivery row (8 attempts,
+  503 / CALLBACK_FAILED): `GET /bank/sessions/{id}/decision` returned HTTP
+  200 with `state: FINAL`, stored signature match, and
+  `python -m app.modules.delivery.cli requeue --decision-id <id>` returned
+  `status=sent`.
+- Normal settings restored (base 2.0 / max 300.0 / scan 30.0,
+  `DELIVERY_MAX_ATTEMPTS=8`), api/worker/beat recreated without override;
+  7 services up, `GET /health` ok, `audit_outbox_pending=0`.
+- START_BIOMETRIC live print: covered by the web live run, pending.
+- Disk free at start: C: 49,115,353,088 bytes; D: 166,914,670,592 bytes.
+  End: C: 49,055,006,720 bytes; D: 166,861,238,272 bytes. Builds used: 1.

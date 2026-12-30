@@ -819,7 +819,7 @@ async def _run(
             if outage_delivery_status is None:
                 raise RuntimeError("Outage smoke did not reach a terminal delivery failure.")
             pull_final = await _pull_final_state(session_id, raw_key)
-            await _register_mock_application(client_reference, 0)
+            await _register_mock_application(client_reference, 0, api_key=raw_key)
             decision_id = uuid.UUID(evidence["decision_ids"][0])
             from app.modules.delivery.cli import requeue as requeue_delivery
 

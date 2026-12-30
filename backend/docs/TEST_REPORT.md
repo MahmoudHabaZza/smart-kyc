@@ -43,10 +43,15 @@ Verified on `a44ab1f` in this session:
 - The `--webhook-down 2` retry-then-success smoke passed: `delivery_attempts`
   was 3 (two injected 503 failures, then success), the mock bank decision
   verified and its signature verified.
-- The long outage (`--webhook-down 8` with a runtime-only tiny backoff and
-  scan override) did not reach a terminal delivery failure in this
-  session; the delivery rows for that run never recorded an attempted
-  delivery.
+- The long outage (`--webhook-down 8 --requeue-failed`) passed after the
+  Step 15.3 fix: delivery reached `permanent_failure` after 8 attempts
+  (503 / CALLBACK_FAILED), the signed FINAL decision was still pullable,
+  and requeue returned `sent` (total 9 delivery attempts). Root cause of
+  the earlier stall: `deliver_one` and `delivery.cli.requeue` committed
+  the tenant-scoped delivery row outside `platform_scope()`; on PostgreSQL
+  the audit outbox deferred its flush until commit, where the tenant write
+  guard raised `MissingTenantContextError` and rolled back every attempt.
+  A `smoke_flow.py` requeue-path call also omitted `api_key=raw_key`.
 - Load checks (mock AI only): n=1 1 flow, p50/p95 4.182/4.182 s, 0
   failures; n=2 p50 4.234 / p95 4.237 s, 0 failures; n=10 p50 13.654 /
   p95 14.374 s, 0 failures; each automated path under 60 s
@@ -62,15 +67,18 @@ Verified on `a44ab1f` in this session:
   scoring config version update 1 -> 2 followed by a stale-version 409,
   fake mock record, admin stats including outbox metrics, signing-key
   list, bounded auditor export, and suspension of the throwaway admin).
-- Not run this session: the explicit START_BIOMETRIC contract live print
-  (the happy smoke exercises the biometric start after the ID pass).
+- START_BIOMETRIC live print: covered by the web live run, pending (the
+  contract is asserted in `tests/test_review.py` and exercised by the happy
+  smoke after the ID pass).
 - Backup/restore passed (see verification matrix).
 - Dependency audit: a temporary venv on D: installed `pip-audit` 2.10.1
   and audited the `uv.lock` set with `uvloop` excluded (uvloop 0.23.0
   cannot build on Windows). One known vulnerability: pillow 13.0.0
   (CVE-2026-137940 / GHSA-rr9w-vmjp-9cg9; no fixed version published on
   PyPI). Full-set resolution was impossible because of uvloop.
-- Disk free at end: C: 50,290,368,512 bytes; D: 169,606,537,216 bytes.
+- Step 15.3 disk free at start: C: 49,115,353,088 bytes; D: 166,914,670,592
+  bytes. End: C: 49,055,006,720 bytes; D: 166,861,238,272 bytes. One build
+  used for the proven delivery-commit bug.
 
 ## Historical test-count record
 
@@ -110,7 +118,7 @@ all current-session reruns.
 | Step 11 smokes | PASS | Verified on `a44ab1f` in this session: happy, blacklist ID match (signed `automated_checks=false`), consent decline and government-not-found all passed. |
 | Review smokes | PASS | Verified on `a44ab1f` in this session: government approve (signed `decision_source=manual`, outcome verified), reject (signed `MANUAL_REJECTION`, outcome rejected), request-resubmission (generic `UPLOAD_NEW_ID_IMAGE` client action), ID-origin forgery approval through biometric to verified (`decision_source=manual`), liveness reject (signed `MANUAL_REJECTION`, outcome rejected), face-ambiguous resubmission (generic `CAPTURE_NEW_SELFIE` client action), and blacklist flip on approve (signed `BLACKLIST_MATCH`, outcome rejected); cross-bank 404 and tipping-off pass in every successful review flow. |
 | Webhook outage (retry-then-success) | PASS | Verified in this session: `--webhook-down 2` smoke reported `delivery_attempts: 3` (two injected 503 failures then success), mock decision verified with signature verified. |
-| Webhook permanent outage | NOT RUN | The long `--webhook-down 8` run with a runtime-only tiny backoff/scan override did not reach a terminal delivery failure in this session; recorded as not verified. |
+| Webhook permanent outage | PASS | Verified on the Step 15.3 fix with a runtime-only tiny backoff/scan override: `--webhook-down 8 --requeue-failed` reported `delivery_status_before_requeue: permanent_failure`, `delivery_attempts: 9`, `delivery_requeue_status: sent`, `pull_final.state: FINAL`, `signature_verified: true`; standalone `python -m app.modules.delivery.cli requeue` on a fresh exhausted row returned `status=sent`, and the signed FINAL pull returned HTTP 200 with stored-signature match. Exhaustion tests `test_exhausted_transient_delivery_becomes_requeueable_permanent_failure` and `test_deliver_one_commits_inside_platform_scope_with_deferred_audit_flush` passed (4 named tests, 1 warning; full Step 11 file 44 passed, 1 warning) with `RUN_POSTGRES_INTEGRATION=1`. |
 | Admin HTTP demo | PASS | Verified in this session: throwaway admin bootstrap (password passed only via the exec env), login, bank + API key creation (raw key not printed; key list works via the returned key), bank_reviewer creation, scoring config version update 1 -> 2 followed by stale-version 409, fake mock record, admin stats including outbox metrics, signing-key list (kid/status only), bounded auditor export (limit=3), and suspension of the throwaway admin (login then 401). |
 | Role matrix and log privacy | PASS | Verified on `a44ab1f` in this session: two named tests passed through the masked container runner. |
 | Retention | PASS (dry-run only) | Verified on `a44ab1f` in this session: retention CLI dry-run completed; output reported 0 documents deleted, 0 cases erased and 0 blind indexes dropped. |

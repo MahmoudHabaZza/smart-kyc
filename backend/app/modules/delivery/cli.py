@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import select
 
+import app.main  # noqa: F401 - register all ORM models for standalone CLI use
 from app.core.enums import AuditAction, AuditActorType
 from app.db.session import SessionFactory
 from app.db.tenancy import platform_scope
@@ -50,9 +51,9 @@ async def requeue(decision_id: uuid.UUID) -> DeliveryStatus | None:
             )
             delivery_id = delivery.id
             await session.commit()
-        await send_one_delivery(session, delivery_id)
-        await session.commit()
         with platform_scope():
+            await send_one_delivery(session, delivery_id)
+            await session.commit()
             current = await session.get(DecisionDelivery, delivery_id)
             return current.status if current is not None else None
 

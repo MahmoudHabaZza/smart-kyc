@@ -22,19 +22,23 @@
   flag and PostgreSQL are available. The Step 14.1 Compose suite ran all five
   successfully; that evidence is local to this session and does not establish
   production database behavior.
-- The long webhook outage (`--webhook-down 8` with a runtime-only tiny
-  backoff/scan override) did not reach a terminal delivery failure in
-  the Step 15 session; the retry-then-success case
-  (`--webhook-down 2`) passed with 3 delivery attempts. Permanent
-  failure and requeue for a long outage still need a focused diagnosis.
+- The long webhook outage passed in the Step 15.3 session after fixing the
+  tenant-scope commit boundary in `deliver_one` and `delivery.cli.requeue`
+  (and the missing `api_key` in the smoke requeue path). The earlier
+  stall was a real bug, not a harness limitation: on PostgreSQL the audit
+  outbox deferred its flush until commit, so committing outside
+  `platform_scope()` raised `MissingTenantContextError` and rolled back
+  every delivery attempt. Verified with `--webhook-down 8
+  --requeue-failed` (8 attempts to `permanent_failure`, requeue `sent`,
+  signed FINAL pull still valid) and standalone CLI requeue `sent`.
 - The full admin HTTP demo passed in this session (login, bank and API
   key creation with the raw key not printed, bank_reviewer creation,
   scoring config version update 1 -> 2 followed by a stale-version 409,
   fake mock record, admin stats including outbox metrics, signing-key
   list, bounded auditor export, and suspension of the throwaway admin).
-- The explicit START_BIOMETRIC contract live print was not captured
-  separately; the contract is asserted in
-  `tests/test_review.py` and `tests/test_step7_id_verification.py`.
+- START_BIOMETRIC live print: covered by the web live run, pending; the
+  contract is asserted in `tests/test_review.py` and
+  `tests/test_step7_id_verification.py`.
 - The Step 15 load runs did not sample peak pending outbox age; the
   post-run health reported 0 pending / 0.0 s oldest age.
 - Backup/restore passed in the Step 15 session (row counts matched,
