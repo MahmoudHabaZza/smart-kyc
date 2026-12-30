@@ -2,76 +2,97 @@
 
 ## Implemented
 
-- Next.js App Router, TypeScript strict configuration, Tailwind CSS, React Hook
-  Form + Zod validation, TanStack Query provider and API layer, Framer Motion, Lucide icons,
-  Arabic font and Arabic/English message dictionaries.
-- Same-origin API proxy rewrite and server-only Mock Bank route; security
-  headers, camera permission policy and referrer restrictions.
-- One-time token extraction and URL cleanup; client bearer kept in
-  `sessionStorage`; API-driven screen derivation and polling pause on hidden
-  documents with terminal stop.
-- Consent, personal info, ID camera/file fallback, image downscale, biometric
-  instructions/capture, progress, retry/correction, generic result and return
-  screens.
-- National ID validation, error mapping, OpenAPI contract check, initial unit,
-  component and Playwright tests.
-- Bilingual error/action copy catalog in `docs/ERROR_CODES.md`.
-- Current verification run: 38 Vitest tests passed, two Playwright smoke tests
-  passed, ESLint passed, TypeScript passed, OpenAPI check passed, and production
-  build passed. The E2E cases cover the friendly no-token screen/language
-  toggle and mocked token redemption through consent into the personal form.
+- Next.js 15 App Router, TypeScript strict configuration, Tailwind CSS, React
+  Hook Form + Zod validation, TanStack Query provider and API layer, Framer
+  Motion, Lucide icons, Cairo Arabic font and Arabic/English message
+  dictionaries (applicant, reviewer and demo-bank namespaces).
+- Same-origin API proxy rewrite (`/api/platform/*`), server-only Mock Bank route
+  handlers (`/api/dev-applications`, `/api/demo-bank/*`), lightweight liveness
+  route (`/api/health`), security headers, camera permission policy and
+  referrer restrictions.
+- One-time token extraction (`token` / `launch_token`) and URL cleanup; client
+  bearer kept in `sessionStorage`; API-driven `deriveScreen` covering both
+  `required_action=START_BIOMETRIC` and `current_step=biometric_start`; polling
+  pause on hidden documents with terminal stop.
+- Applicant screens: consent, personal info, ID camera/file fallback, image
+  downscale, biometric instructions/capture, progress, retry/correction, generic
+  result and return screens.
+- National ID validation, bilingual error mapping (`docs/ERROR_CODES.md`),
+  OpenAPI contract check (`npm run api:check`).
+- Reviewer dashboard: login, role guard (`bank_reviewer` + `is_active`),
+  inactivity logout, queue with URL-synced filters/search/sort/pagination and
+  polling, case detail with comparison/timeline/scores/gates/risk flags, blob
+  document viewer with watermark/zoom/lightbox/no download, action dialogs with
+  justifications and mapped error states, notifications bell, my-decisions.
+- Demo Bank stand-in (`/demo-bank`, `/return`, `/api/demo-bank/applications`,
+  `/api/demo-bank/decisions/[sessionId]`), gated by
+  `NEXT_PUBLIC_DEMO_BANK=true` and refused in production builds. Signed
+  decisions come only from the server-side mock bank pull; browser redirect
+  query is treated as untrusted hints.
+- Docker packaging: `web/Dockerfile` (multi-stage, `output: "standalone"`,
+  non-root uid 1001, `HEALTHCHECK` on `/api/health`, build-time ARG vs runtime
+  env separated) and `web/.dockerignore`.
 
-## Not completed / constraints
+## Verification run (this session, all gates PASS)
 
-- The documented Mock Bank application response does not include a platform
-  launch URL, so `/dev/start` cannot honestly complete the requested redirect.
-  See `OPEN_QUESTIONS.md`.
-- E2E coverage is a smoke-level subset, not the full requested scenario matrix
-  for each retry, terminal result and network failure. Camera permission and
-  every screen are not yet component-tested in both locales.
+- `npm run lint`: PASS, no warnings.
+- `npm run typecheck`: PASS (`tsc --noEmit`).
+- `npm test`: PASS — 23 test files, 125 tests (Vitest + Testing Library,
+  including applicant, reviewer and demo-bank unit/component coverage).
+- `npm run build`: PASS — Next.js production build (12 static pages + dynamic
+  routes, standalone output).
+- `npm run test:e2e`: PASS — 31 Playwright tests on 4 workers (`npm run
+  test:e2e`, default), route-level mocked responses.
+- `npm run api:check`: PASS — 21 endpoint/method pairs and 77 fields.
+- Docker build (`docker build -t smart-kyc-web:local web/`): PASS — image
+  `438698886` bytes (disk usage 439 MB / content size 106 MB); throwaway
+  container passed Docker HEALTHCHECK and `GET /api/health` returned 200
+  `{"status":"ok"}`; container removed.
+- Lighthouse mobile (Chrome available, final measurements): `/client/redeem`
+  performance 97, accessibility 100, best practices 100, SEO 100;
+  `/ar/reviewer/login` performance 98, accessibility 100, best practices 100,
+  SEO 60 (internal noindex page); `/demo-bank` performance 70, accessibility
+  100, best practices 100, SEO 100 and `/return` performance 48, accessibility
+  100, best practices 100, SEO 100 measured on `next dev` with
+  `NEXT_PUBLIC_DEMO_BANK=true` because production builds refuse demo bank routes
+  by design. Demo bank dev-mode runs still flag `valid-source-maps` (dev build
+  without source maps); no console errors remain on any measured page.
+- Live verification against the running backend/mock bank stack: NOT RUN in
+  this task (mock-bank live runs are a later phase).
+
+## Remaining PARTIAL items (honest coverage gaps)
+
+These exist in the implementation (with unit or partial tests) but are not
+fully covered end to end by automated tests:
+
+- Document viewer zoom: implemented (`Zoom in` / `Zoom out` buttons,
+  `scale(...)`, lightbox), but NOT covered by an automated test.
+- Notification toast for newly arrived items (`newNotification`): implemented
+  in `notifications.tsx`, NOT covered by an automated test.
+- My-decisions pagination and date filter: UI implemented (`created_from`,
+  `created_to`, `offset`, `limit=50`), NOT covered by an automated test.
+- Action dialog justification bounds (too short / too long disabled Confirm
+  and hints) and network error (`networkError`): implemented in
+  `action-dialog.tsx` / `errors.ts`, NOT covered by an automated dialog test.
+- 401 expiry back to login and return (`reviewer:unauthorized` event → login
+  with `expired=1` and `returnTo`): implemented, NOT covered by Playwright.
+- Double-submit protection (`busy` disables Confirm while request in flight):
+  implemented, NOT covered by an automated test.
+- Role guard Playwright path (non-reviewer / inactive profile →
+  `not-authorized`): component tests exist
+  (`src/components/reviewer/auth-gate.test.tsx`), no Playwright case.
+
+## Constraints and operational notes
+
 - Network upload progress is staged UI progress, not byte-accurate transport
-  progress. No upload data is persisted; only the bearer token and session ID
-  survive refresh.
-- Lighthouse measurements and live backend flow are not yet verified.
-- Lighthouse mobile scores were not measured. Browser-based camera capture and
-  live upload behavior were not exercised in this session.
-
-## W2 reviewer coverage (this pass)
-
-Inventory (DONE / PARTIAL / MISSING) and the additions made in the last
-test pass:
-
-- Reviewer login with generic failures and lockout message: DONE
-  (`web/e2e/reviewer.spec.ts`).
-- Role guard for the reviewer role only: PARTIAL (`web/src/components/reviewer/auth-gate.test.tsx` added: non-reviewer and inactive profiles route to not-authorized; no Playwright for that path).
-- Inactivity logout: DONE (`web/src/lib/reviewer/use-inactivity-logout.test.tsx`).
-- Queue with URL-synced filters/search/sort/pagination and polling: DONE
-  (`web/src/lib/reviewer/filters.test.ts`).
-- Case detail with side-by-side comparison, stage timeline, score breakdown,
-  gates and risk flags: DONE (`web/e2e/reviewer.spec.ts` opens the case and
-  runs axe on the detail page).
-- Document viewer through blob URLs (revoke on unmount, no download,
-  `draggable=false`, image load error message): PARTIAL
-  (`web/src/components/reviewer/document-image.test.tsx` added).
-- Action dialogs: PARTIAL. Approve success is covered end to end in
-  `web/e2e/reviewer.spec.ts` (test "reviewer can login, view queue, open case,
-  and approve with justification"). New coverage this pass:
-  `web/e2e/reviewer-actions.spec.ts` covers reject success, request
-  resubmission group choice, and 409 already resolved; unit tests cover
-  justification bounds and all documented error-code mappings
-  (`web/src/lib/reviewer/actions.test.ts`, `web/src/lib/reviewer/errors.test.ts`).
-  Still NOT covered: screening-not-clear refusal, case rejected by the
-  re-check, retryable re-screen failure then success, justification too short
-  or too long in the dialog, network error, 401 expiry back to login and
-  return, double-submit protection.
-- Notifications: PARTIAL (`web/src/components/reviewer/notifications.test.tsx`
-  added: polling, unread badge, hidden-tab pause, mark read on item click,
-  mark all read).
-- My decisions: PARTIAL (`web/src/app/[locale]/reviewer/history/page.test.tsx`
-  added: loads my decisions and shows expandable own justification; pagination
-  and date filter not covered).
-- Accessibility: axe on queue and case detail in `web/e2e/reviewer.spec.ts`.
-- Reviewer strings only in the `reviewer` namespace: DONE
-  (`web/src/lib/translations.test.ts`).
-- Forbidden-word scan on every applicant screen: DONE in
-  `web/e2e/applicant-scenarios.spec.ts` and others.
+  progress. No upload data is persisted; only the bearer token, reviewer token
+  and demo bank session id survive refresh in `sessionStorage`.
+- Camera capture (`getUserMedia`) requires HTTPS or `localhost`; a phone on a
+  LAN IP needs an HTTPS tunnel (documented in `README.md`). Browser-based camera
+  capture and live upload behavior were not exercised against the real stack.
+- The initial Lighthouse run showed a console-error deduction on all measured
+  pages from a missing favicon 404; adding `src/app/icon.svg` resolved it, and
+  the final scores above were measured after that fix.
+- `DEMO_BANK_RETURN_URL` (or mock bank `MOCK_BANK_RETURN_URL`) must be
+  registered in the platform bank's `allowed_redirect_urls` pointing to `/return`
+  for a live demo; see `docs/DEMO.md` and `OPEN_QUESTIONS.md`.

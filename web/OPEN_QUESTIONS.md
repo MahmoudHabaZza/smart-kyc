@@ -2,9 +2,12 @@
 
 1. `docs/frontend-guide.md` presents the bank launch URL as an illustrative
    `/start` URL and describes the token in the URL without naming the parameter.
-   The backend implementation returns `/client/redeem?token=<one-time-token>`.
-   The web client supports `token` and `launch_token` query names and strips
-   either immediately.
+   The backend implementation (and the current mock bank
+   `POST /applications` response field `verification_url`) returns
+   `/client/redeem?token=<one-time-token>`. The web client supports `token` and
+   `launch_token` query names and strips either immediately. `/dev/start` and
+   `/demo-bank` redirect to `verification_url` returned by
+   `POST /api/dev-applications` / `POST /api/demo-bank/applications`.
 2. The session progress response exposes `id_mismatched_fields` but no editable
    personal-information values. After a refresh, correction fields therefore
    cannot be prefilled without adding a scoped API response. This app keeps
@@ -30,3 +33,10 @@
    bank `MOCK_BANK_RETURN_URL` or as server-only `DEMO_BANK_RETURN_URL` in
    `web/.env.local`. Live verification of that redirect against the real stack
    is not yet run.
+7. `package.json` lists `@next/swc-win32-x64-msvc` as a required dependency
+   (added for local Windows development), so `npm ci` on Linux fails with
+   `EBADPLATFORM`. `web/Dockerfile` works around this **only inside the `deps`
+   stage** by rewriting that single entry to `optionalDependencies` before
+   `npm ci`, leaving the checked-in Windows package.json/lockfile untouched.
+   Permanent fix: drop the explicit Windows SWC package from `package.json` and
+   rely on `next`'s platform-specific optional SWC dependencies on Windows too.
