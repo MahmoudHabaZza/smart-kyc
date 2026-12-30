@@ -36,9 +36,25 @@ scope used for it.
   followed by a stale-version 409, fake mock record, admin stats including
   outbox metrics, signing-key list, bounded auditor export, and
   suspension of the throwaway admin).
-- **Not run this session:** the explicit START_BIOMETRIC contract live
-  print; the long webhook permanent outage.
-- **Not run this session:** no tag or push has been made yet.
+- **Verified in the Step 15.3 session (this branch lineage):** the long
+  webhook permanent outage passed after fixing the tenant-scope commit
+  boundary in `deliver_one` and `delivery.cli.requeue` and the smoke
+  requeue call's `api_key`. With a runtime-only tiny backoff/scan override
+  on api/worker/beat, `--webhook-down 8 --requeue-failed` reported
+  `permanent_failure` after 8 attempts (503 / CALLBACK_FAILED), signed
+  FINAL pull with `signature_verified: true`, and requeue `sent`
+  (9 delivery attempts total). Standalone CLI requeue on a fresh
+  exhausted row returned `status=sent` and signed FINAL pull returned
+  HTTP 200 with stored-signature match. Exhaustion tests
+  `test_exhausted_transient_delivery_becomes_requeueable_permanent_failure`
+  and `test_deliver_one_commits_inside_platform_scope_with_deferred_audit_flush`
+  passed with `RUN_POSTGRES_INTEGRATION=1` (4 named tests, 1 warning;
+  full Step 11 file 44 passed, 1 warning). Normal delivery settings were
+  restored and the 7-service stack is healthy (`GET /health` ok,
+  `audit_outbox_pending=0`).
+- START_BIOMETRIC live print: covered by the web live run, pending.
+- **Verified in the Step 15.2 session:** `step-13a-admin-config` tagged
+  on `9b9d873` and pushed; main pushed to `ecd7c00`.
 
 ## Implemented backend scope
 
@@ -84,9 +100,9 @@ scope used for it.
 - **Documented earlier:** no applicant/reviewer UI or production deployment is
   included. The audit outbox has a pre-chain database trust window, and the
   recorded load run did not sample peak pending age.
-- **Verified on `ebef193` in this session:** migration, load and backup/restore
-  passed; the permanent delivery requeue smoke failed and admin HTTP demo was
-  not run.
+- **Historical (`ebef193`):** migration, load and backup/restore passed; that
+  earlier long-outage run failed before the Step 15.3 tenant-scope commit fix
+  and is superseded by the verified result above.
 
 ## Handover documents
 

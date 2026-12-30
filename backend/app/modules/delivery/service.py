@@ -249,8 +249,12 @@ async def send_one_delivery(session: AsyncSession, delivery_id: uuid.UUID) -> bo
 async def deliver_one(delivery_id: uuid.UUID) -> bool:
     """Own transaction for one delivery, used by fast path and beat retries."""
     async with SessionFactory() as session:
-        result = await send_one_delivery(session, delivery_id)
-        await session.commit()
+        # The tenant-scoped delivery row stays dirty until commit. On
+        # PostgreSQL the audit outbox defers its flush, so the commit itself
+        # must run inside platform scope or the tenant write guard rejects it.
+        with platform_scope():
+            result = await send_one_delivery(session, delivery_id)
+            await session.commit()
         return result
 
 

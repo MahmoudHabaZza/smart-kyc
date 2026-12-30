@@ -932,6 +932,41 @@ async def test_two_workers_claim_and_deliver_one_decision_once(
     assert stored.attempts == 1
 
 
+async def test_deliver_one_commits_inside_platform_scope_with_deferred_audit_flush(
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+    seeded: dict[str, Any],
+) -> None:
+    """PostgreSQL outbox defers its flush; deliver_one must hold platform scope at commit."""
+    _case_id, _session_id, decision_id = await _signed_case(session_factory, seeded["bank_a"])
+    delivery = await _delivery(session_factory, decision_id)
+    target = CallbackTarget(
+        host="bank.example.test",
+        port=443,
+        pinned_ip="203.0.113.10",
+        scheme="https",
+        send_url="https://203.0.113.10/decision",
+        host_header="bank.example.test",
+    )
+    monkeypatch.setattr(delivery_service, "SessionFactory", lambda: session_factory())
+    monkeypatch.setattr(delivery_service, "resolve_callback_target", lambda _value: target)
+
+    async def no_audit(_session: AsyncSession, **_kwargs: Any) -> None:
+        # Emulate PostgreSQL's AuditOutbox path: no flush inside send_one_delivery.
+        return None
+
+    monkeypatch.setattr(delivery_service, "_audit", no_audit)
+
+    async def fake_post(_self: httpx.AsyncClient, url: str, **_kwargs: Any) -> httpx.Response:
+        return httpx.Response(500, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    assert await delivery_service.deliver_one(delivery.id) is False
+    stored = await _delivery(session_factory, decision_id)
+    assert stored.attempts == 1
+    assert stored.status is DeliveryStatus.FAILED
+
+
 async def test_bank_pull_returns_a_verifiable_signed_decision(
     api_client: TestClient,
     bank_api_keys: dict[str, str],
