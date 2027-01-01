@@ -1,11 +1,20 @@
 # Demo Bank presenter guide and reference
 
 The Demo Bank is a web stand-in for a bank's mobile app (mobile phone frame,
-Arabic default with English toggle). It is enabled only when
-`NEXT_PUBLIC_DEMO_BANK=true` **and** the build is not a production build
-(`NODE_ENV !== "production"`). When the flag is unset/false or `NODE_ENV` is
-`production`, `/demo-bank` and `/return` render only a generic not-found screen
-and both `/api/demo-bank/*` route handlers return HTTP 404.
+Arabic default with English toggle). It is **off by default**.
+
+Enablement is decided server-side (so one image works for both modes):
+- set `DEMO_BANK_ENABLED=true` (server-side runtime flag read on every request —
+  the recommended way to toggle demo bank in a prebuilt image) or
+  `NEXT_PUBLIC_DEMO_BANK=true` (legacy/compat flag; `NEXT_PUBLIC_*` vars are
+  inlined at build time, though dev servers also read them at request time);
+- in production (`NODE_ENV=production`) you must also set the explicit
+  server-side opt-in `DEMO_BANK_ALLOW_PRODUCTION=true` (always read at runtime).
+
+When disabled, `/demo-bank` and `/return` return a generic not-found response
+and both `/api/demo-bank/*` route handlers return HTTP 404. When enabled in
+production mode the server logs one warning line at startup
+(`[demo-bank] enabled in production mode (DEMO_BANK_ALLOW_PRODUCTION=true)`).
 
 ## Routes
 
@@ -20,7 +29,9 @@ and both `/api/demo-bank/*` route handlers return HTTP 404.
 
 | Variable | Scope | Default | Notes |
 | --- | --- | --- | --- |
-| `NEXT_PUBLIC_DEMO_BANK` | Client + server (build-time inlined in client bundles) | `false` / unset (off) | Set to `true` at dev/build time to enable the demo bank UI. Production builds (`NODE_ENV=production`) always refuse the demo bank even if this is `true`. Playwright's dev web server defaults it to `"true"` via `playwright.config.ts` so `npm run test:e2e` works out of the box. |
+| `DEMO_BANK_ENABLED` | Server only (runtime, request-time) | `false` / unset (off) | Preferred enable flag. One Docker image can serve both modes because this is read at request time. |
+| `NEXT_PUBLIC_DEMO_BANK` | Client + server (also accepted at runtime) | `false` / unset (off) | Legacy/compat flag; also accepted by the server gate. Playwright's dev web server defaults it to `"true"` via `playwright.config.ts`. |
+| `DEMO_BANK_ALLOW_PRODUCTION` | Server only (runtime, request-time) | `false` / unset (off) | Required **in addition** when `NODE_ENV=production`. Explicit opt-in so production stays off by default. |
 | `MOCK_BANK_URL` | Server only (never `NEXT_PUBLIC_*`) | unset (route handlers return 503 `unavailable` when missing) | Base URL of the mock bank service (for local dev `http://127.0.0.1:9000` or `http://localhost:9000`). |
 | `DEMO_BANK_RETURN_URL` | Server only, optional | unset (do not send `return_url`) | Optional per-request `return_url` override sent by `POST /api/demo-bank/applications`. Only set this on the server; never accept it from browser input. |
 
@@ -109,7 +120,9 @@ result on its own.
 1. Start the backend stack and mock bank with a return URL registered in the bank
    allow-list pointing at this app's origin `/return` (see options above).
 2. Set `MOCK_BANK_URL=http://localhost:9000`, `PLATFORM_API_URL=http://localhost:8000`,
-   `NEXT_PUBLIC_DEMO_BANK=true` in `web/.env.local`, then run `npm run dev`.
+   `DEMO_BANK_ENABLED=true` (or `NEXT_PUBLIC_DEMO_BANK=true`) in `web/.env.local`,
+   then run `npm run dev`. For a production-mode image, also set
+   `DEMO_BANK_ALLOW_PRODUCTION=true` at container runtime.
 3. Open `http://localhost:3000/demo-bank` and click **Open new account**
    (or switch to English first with the language button).
 4. Complete the applicant flow; to show **verified**, finish automated checks;
@@ -146,3 +159,33 @@ Run and passed in this task:
   (`applicantForbidden` in `src/lib/forbidden-phrases.ts`) **plus** `reason(s)` /
   `reason_code`, Arabic `سبب` / `سباب`, and raw `SCREAMING_SNAKE_CASE` reason code
   tokens, and checks no `BLACKLIST` string appears.
+
+## Verified results (2027-01-01, W3d)
+
+- Unit/component + build + e2e gates all run on the final code: `npm run lint`
+  PASS, `npm run typecheck` PASS, `npm test` PASS (26 files, 138 tests),
+  `npm run build` PASS (`/demo-bank` and `/return` dynamic `ƒ` routes),
+  `npm run test:e2e` PASS (35 Playwright tests), `npm run api:check` PASS.
+- Docker (`smart-kyc-web:local`) runtime opt-in verified with throwaway
+  containers: default env and `DEMO_BANK_ENABLED=true` alone both return 404 on
+  `/demo-bank` and `/return`; `DEMO_BANK_ENABLED=true` +
+  `DEMO_BANK_ALLOW_PRODUCTION=true` with `NEXT_PUBLIC_DEMO_BANK` empty returns
+  200 on both pages and 200 on `/api/health`, logging the production warning
+  exactly once. Containers removed afterwards.
+- Production-mode Lighthouse 13.9.1 (mobile, simulated throttling) against
+  `next start` with `DEMO_BANK_ENABLED=true`, `DEMO_BANK_ALLOW_PRODUCTION=true`
+  and `NEXT_PUBLIC_DEMO_BANK` deleted: both `/demo-bank` and `/return` scored
+  **performance 99, accessibility 100, best practices 100, SEO 100** (HTTP 200,
+  no runtime error). Note: `next start` prints Next.js's standard informational
+  warning about `output: standalone` in `package.json` config, but serves all
+  routes normally; the Docker image itself runs `node server.js` (standalone).
+- Live demo-bank flow (Playwright on `next dev` port 3000, zero route mocks,
+  real backend `:8000` and mock bank `:9000`): `/demo-bank` → consent → personal
+  info → ID JPEG → `biometric_start` / `START_BIOMETRIC` → one
+  `biometric/start` POST → selfie JPEG → `Your request is complete` →
+  `Return to the bank` → `/return` rendered **`Your account is ready`** with
+  **`Signature verified`** badge backed by the mock bank's signed `verified`
+  decision (`decision_source=automated`). A separate live reviewer run
+  (`government_not_found` smoke case, throwaway reviewer) approved a case in
+  review and produced a signed `verified` decision with `decision_source=manual`
+  which `/return` also displayed as verified with the signature badge.
