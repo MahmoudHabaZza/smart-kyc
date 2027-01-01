@@ -3,13 +3,23 @@
 import type { ReactNode } from "react";
 import { useLocale } from "@/components/locale-provider";
 import { useDemoBankCopy } from "@/lib/demo-bank/copy";
-import { isDemoBankEnabled } from "@/lib/demo-bank/config";
 
-export function DemoBankShell({ children }: { children: ReactNode }) {
+/**
+ * Server pages already enforce isDemoBankEnabled() at request time. The shell
+ * itself does not read build-time NEXT_PUBLIC_* env vars so runtime-only server
+ * flags (DEMO_BANK_ENABLED) work in a single production image.
+ */
+export function DemoBankShell({
+  children,
+  enabled = true,
+}: {
+  children: ReactNode;
+  enabled?: boolean;
+}) {
   const { locale, setLocale, t } = useLocale();
   const dt = useDemoBankCopy();
 
-  if (!isDemoBankEnabled()) {
+  if (!enabled) {
     return (
       <div className="shell">
         <main>

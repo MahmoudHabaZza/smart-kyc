@@ -50,7 +50,9 @@ and reviewer vocabulary are never rendered. Every e2e scenario in
 - `/dev/start` and `/api/dev-applications`: local development launcher (gated by
   `NEXT_PUBLIC_DEV_TOOLS=true` and non-production).
 - `/demo-bank` and `/return` (plus `/api/demo-bank/*`): Demo Bank stand-in (gated
-  by `NEXT_PUBLIC_DEMO_BANK=true` and non-production). Strings are isolated in
+  at server request time by `DEMO_BANK_ENABLED=true` or legacy
+  `NEXT_PUBLIC_DEMO_BANK=true`, plus `DEMO_BANK_ALLOW_PRODUCTION=true` in
+  production). Strings are isolated in
   `messages/demo-bank/{en,ar}.json`. See [`DEMO.md`](./DEMO.md).
 - `/{ar|en}/reviewer/...`: bank reviewer dashboard (strings isolated in
   `messages/reviewer/{en,ar}.json`). See [`REVIEWER.md`](./REVIEWER.md).

@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, cleanup } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/components/locale-provider";
 import { DemoBankHome } from "./home";
+import { DemoBankShell } from "./shell";
 import { redirectBrowser } from "@/lib/demo-bank/navigate";
 import { demoBankForbiddenHits } from "@/lib/forbidden-phrases";
 
@@ -91,22 +92,15 @@ describe("DemoBankHome", () => {
     expect(resume).toHaveAttribute("href", "/return");
   });
 
-  it("renders only not-found when the demo bank flag is disabled or in production", () => {
-    vi.stubEnv("NEXT_PUBLIC_DEMO_BANK", "false");
-    const { unmount } = render(
-      <LocaleProvider>
-        <DemoBankHome />
-      </LocaleProvider>,
-    );
-    expect(screen.queryByTestId("demo-bank-shell")).toBeNull();
-    unmount();
-    vi.stubEnv("NEXT_PUBLIC_DEMO_BANK", "true");
-    vi.stubEnv("NODE_ENV", "production");
+  it("shell renders only not-found when disabled by the server", () => {
     render(
       <LocaleProvider>
-        <DemoBankHome />
+        <DemoBankShell enabled={false}>
+          <div>content</div>
+        </DemoBankShell>
       </LocaleProvider>,
     );
     expect(screen.queryByTestId("demo-bank-shell")).toBeNull();
+    expect(screen.getByText(/غير موجود|Not found/i)).toBeTruthy();
   });
 });

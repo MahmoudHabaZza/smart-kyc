@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/components/locale-provider";
 import { demoBankForbiddenHits } from "@/lib/forbidden-phrases";
 import { DemoBankResult } from "./result";
+import { DemoBankShell } from "./shell";
 
 const sessionId = "11111111-1111-4111-8111-111111111111";
 
@@ -187,15 +188,14 @@ describe("DemoBankResult", () => {
         expect(fetchMock).not.toHaveBeenCalled();
       });
 
-      it("shows generic not-found state when demo bank feature flag is off", () => {
-        vi.stubEnv("NEXT_PUBLIC_DEMO_BANK", "false");
-        renderResult(locale);
-        expect(screen.queryByTestId("demo-bank-shell")).toBeNull();
-      });
-
-      it("refuses to render demo bank inside production builds", () => {
-        vi.stubEnv("NODE_ENV", "production");
-        renderResult(locale);
+      it("shell renders only generic not-found when disabled by the server", () => {
+        render(
+          <LocaleProvider>
+            <DemoBankShell enabled={false}>
+              <DemoBankResult sessionId={sessionId} />
+            </DemoBankShell>
+          </LocaleProvider>,
+        );
         expect(screen.queryByTestId("demo-bank-shell")).toBeNull();
       });
     });

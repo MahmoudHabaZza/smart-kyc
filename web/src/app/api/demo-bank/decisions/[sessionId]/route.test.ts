@@ -205,18 +205,34 @@ describe("GET /api/demo-bank/decisions/[sessionId]", () => {
     });
   });
 
-  it("is off by default and refused in production builds", async () => {
+  it("is off by default and refused in production without explicit allow", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     vi.stubEnv("NEXT_PUBLIC_DEMO_BANK", "false");
+    vi.stubEnv("DEMO_BANK_ENABLED", "");
     expect(
       (await GET(new Request("http://localhost/api"), params())).status,
     ).toBe(404);
     vi.stubEnv("NEXT_PUBLIC_DEMO_BANK", "true");
     vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("DEMO_BANK_ALLOW_PRODUCTION", "");
     expect(
       (await GET(new Request("http://localhost/api"), params())).status,
     ).toBe(404);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("allows production only with server-side opt-in and enabled flag", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify(detail()), { status: 200 })),
+    );
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("NEXT_PUBLIC_DEMO_BANK", "false");
+    vi.stubEnv("DEMO_BANK_ENABLED", "true");
+    vi.stubEnv("DEMO_BANK_ALLOW_PRODUCTION", "true");
+    const response = await GET(new Request("http://localhost/api"), params());
+    expect(response.status).toBe(200);
+    expect((await response.json()).state).toBe("final");
   });
 });

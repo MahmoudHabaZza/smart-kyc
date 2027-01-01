@@ -34,7 +34,9 @@ environment.
 | `PLATFORM_API_URL` | Server (`next.config.ts` rewrites) | `http://127.0.0.1:8000` | FastAPI platform origin. Also used at build time for standalone rewrites manifest; at runtime in standalone mode ensure it is set when starting the server so route handlers/proxy match your environment. |
 | `MOCK_BANK_URL` | Server only (`/api/dev-applications`, `/api/demo-bank/*`) | unset (those handlers return 503) | Mock bank origin, normally `http://127.0.0.1:9000` or `http://localhost:9000`. |
 | `NEXT_PUBLIC_DEV_TOOLS` | Client + `/api/dev-applications` | off (`!= "true"`) | Set `true` (non-production only) to enable `/dev/start` and `/api/dev-applications`. |
-| `NEXT_PUBLIC_DEMO_BANK` | Client + `/api/demo-bank/*` | `false` (off) | Set `true` (non-production only) to enable `/demo-bank`, `/return` and `/api/demo-bank/*`. Production builds refuse demo bank pages and routes even if set. |
+| `DEMO_BANK_ENABLED` | Server only (runtime) | `false` (off) | Preferred server-side demo-bank flag (request-time). Also accepts legacy `NEXT_PUBLIC_DEMO_BANK=true`. |
+| `NEXT_PUBLIC_DEMO_BANK` | Build-time (inlined into client/server bundles); also read in dev | `false` (off) | Legacy/compat flag; server gate also accepts `true`. Because Next.js inlines `NEXT_PUBLIC_*` at build time, use `DEMO_BANK_ENABLED` for runtime-only toggles of a prebuilt image. |
+| `DEMO_BANK_ALLOW_PRODUCTION` | Server only (runtime) | `false` (off) | Required in production **in addition** to `DEMO_BANK_ENABLED`/`NEXT_PUBLIC_DEMO_BANK`. Default off; when enabled in production the server logs one warning line. |
 | `DEMO_BANK_RETURN_URL` | Server only, optional | unset (omit `return_url`) | Server-side return URL override passed to mock bank `POST /applications`. Must be an exact URL in the platform bank's `allowed_redirect_urls`. Never set `NEXT_PUBLIC_` on it. |
 | `NEXT_PUBLIC_DEFAULT_LOCALE` | Client + server | `ar` | Initial locale (`ar` or `en`). After mount `LocaleProvider` reads `sessionStorage.getItem("locale")` and persists the language toggle there. |
 | `NEXT_PUBLIC_REVIEWER_IDLE_MINUTES` | Client | `15` | Reviewer inactivity logout timeout in minutes. |
@@ -71,8 +73,9 @@ navigates to the returned `verification_url`.
 
 ### Demo Bank (`/demo-bank` and `/return`)
 
-Available only when `NODE_ENV !== "production"` and
-`NEXT_PUBLIC_DEMO_BANK=true` (off by default; refused in production builds).
+Off by default. Enabled at server request time when `DEMO_BANK_ENABLED=true`
+(or legacy `NEXT_PUBLIC_DEMO_BANK=true`) and, for `NODE_ENV=production`, only
+when `DEMO_BANK_ALLOW_PRODUCTION=true` is also set (logs one startup warning).
 
 1. Open `/demo-bank` — a mobile phone frame with Arabic default and an English
    toggle.
@@ -140,7 +143,7 @@ docker build -t smart-kyc-web:local web/
 Build-time vs runtime environment (no secrets baked into the image):
 - Build-time `ARG` (`--build-arg ...`):
   - `NEXT_PUBLIC_DEFAULT_LOCALE` (default `ar`)
-  - `NEXT_PUBLIC_DEMO_BANK` (default `false`; client flag is inlined at build)
+  - `NEXT_PUBLIC_DEMO_BANK` (default `false`; legacy flag also accepted at runtime)
   - `PLATFORM_API_URL` (default `http://127.0.0.1:8000`; baked into Next's
     rewrite manifest at build time — set it correctly for your runtime API
     address at build time or rebuild when it changes)
@@ -148,6 +151,9 @@ Build-time vs runtime environment (no secrets baked into the image):
   - `PORT` (default `3000`), `HOSTNAME` (default `0.0.0.0`)
   - `MOCK_BANK_URL` (server-only, e.g. `http://host.docker.internal:9000` on
     Docker Desktop for reaching the host's mock bank)
+  - `DEMO_BANK_ENABLED=true` (server-only, request-time enable flag; default off)
+  - `DEMO_BANK_ALLOW_PRODUCTION=true` (server-only explicit opt-in for
+    production mode; also default off, logs one warning when enabled)
   - `DEMO_BANK_RETURN_URL` (optional server-only return URL override)
 
 Example local container run:

@@ -2,11 +2,14 @@
 
 # Multi-stage build for Next.js standalone output. No secrets are baked in.
 # Build-time env (ARG) vs runtime env (docker run -e):
-#   - Build-time ARG: NEXT_PUBLIC_DEFAULT_LOCALE, NEXT_PUBLIC_DEMO_BANK (inlined into
-#     client JS bundles) and PLATFORM_API_URL (used by next.config rewrites and
-#     written into routes-manifest.json during `next build`).
-#   - Runtime env (`docker run -e ...`): MOCK_BANK_URL and DEMO_BANK_RETURN_URL are
-#     read by server route handlers at request time and are never set in this image.
+#   - Build-time ARG: NEXT_PUBLIC_DEFAULT_LOCALE, NEXT_PUBLIC_DEMO_BANK (legacy
+#     NEXT_PUBLIC flag inlined into bundles) and PLATFORM_API_URL (used by
+#     next.config rewrites and written into routes-manifest.json during
+#     `next build`). Prefer runtime DEMO_BANK_ENABLED to toggle demo bank.
+#   - Runtime env (`docker run -e ...`): MOCK_BANK_URL, DEMO_BANK_RETURN_URL,
+#     DEMO_BANK_ENABLED and DEMO_BANK_ALLOW_PRODUCTION are read at request time
+#     by server code and are never set in this image. Demo bank is off by default;
+#     production requires both DEMO_BANK_ENABLED=true and DEMO_BANK_ALLOW_PRODUCTION=true.
 
 FROM node:24-bookworm-slim AS deps
 WORKDIR /app
