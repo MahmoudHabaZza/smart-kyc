@@ -109,6 +109,7 @@
   "networkError": "The request could not reach the platform. Check your connection and retry.",
   "genericError": "The request could not be completed. Refresh and try again.",
   "retryApproval": "Retry approval",
+  "retry": "Try again",
   "notifications": "Notifications",
   "unread": "Unread",
   "noNotifications": "No notifications.",

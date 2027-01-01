@@ -25,6 +25,7 @@ export function ReviewerActionDialog({
   const dialog = useRef<HTMLDivElement>(null);
   const [justification, setJustification] = useState("");
   const [group, setGroup] = useState<"id" | "biometric">("id");
+  const inFlightRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [errorKey, setErrorKey] = useState<string | null>(null);
   const [retryable, setRetryable] = useState(false);
@@ -51,13 +52,20 @@ export function ReviewerActionDialog({
   }, [busy, onClose]);
 
   const validation = validateJustification(justification);
+  const boundsKey =
+    validation === "long"
+      ? "justificationMax"
+      : validation === "short" && justification.length > 0
+        ? "justificationMin"
+        : null;
   async function submit(event?: React.FormEvent<HTMLFormElement>) {
     event?.preventDefault();
-    if (busy) return;
+    if (inFlightRef.current || busy) return;
     if (validation) {
       setErrorKey(validation === "short" ? "justificationMin" : "justificationMax");
       return;
     }
+    inFlightRef.current = true;
     setBusy(true);
     setErrorKey(null);
     setRetryable(false);
@@ -69,10 +77,11 @@ export function ReviewerActionDialog({
     } catch (caught) {
       const mapped = reviewerErrorMessage(caught);
       setErrorKey(mapped);
-      setRetryable(mapped === "rescreenFailed");
+      setRetryable(mapped === "rescreenFailed" || mapped === "networkError");
       if (caught instanceof ApiError && (caught.code === "REVIEW_TASK_ALREADY_RESOLVED" || caught.code === "REVIEW_CASE_NOT_ACTIONABLE"))
         setRetryable(false);
     } finally {
+      inFlightRef.current = false;
       setBusy(false);
     }
   }
@@ -85,11 +94,12 @@ export function ReviewerActionDialog({
         {action === "approve" && <p className="reviewer-info-note">{rt("approveNote")}</p>}
         {action === "request_resubmission" && <label className="reviewer-field"><span>{rt("chooseGroup")}</span><select value={group} onChange={(event) => setGroup(event.target.value as "id" | "biometric")}><option value="id">{rt("groupId")}</option><option value="biometric">{rt("groupBiometric")}</option></select></label>}
         <form className="reviewer-form" onSubmit={(event) => void submit(event)}>
-          <label className="reviewer-field"><span>{rt("justification")}</span><textarea value={justification} maxLength={1001} onChange={(event) => setJustification(event.target.value)} aria-describedby="reviewer-justification-hint reviewer-justification-count" aria-invalid={Boolean(errorKey === "justificationMin" || errorKey === "justificationMax")} /></label>
+          <label className="reviewer-field"><span>{rt("justification")}</span><textarea value={justification} maxLength={1001} onChange={(event) => setJustification(event.target.value)} aria-describedby="reviewer-justification-hint reviewer-justification-count" aria-invalid={Boolean(boundsKey || errorKey === "justificationMin" || errorKey === "justificationMax")} /></label>
           <p id="reviewer-justification-hint" className="reviewer-hint">{rt("justificationHint")}</p>
           <p id="reviewer-justification-count" className="reviewer-counter" aria-live="polite">{rt("characters", { count: justification.length })}</p>
+          {boundsKey && <p className="reviewer-hint reviewer-justification-bounds" data-testid="justification-bounds-hint">{rt(boundsKey)}</p>}
           {errorKey && <div className="reviewer-alert" role="alert">{rt(errorKey as never)}</div>}
-          {retryable && <button type="button" className="reviewer-button primary" disabled={busy || Boolean(validation)} onClick={() => void submit()}>{rt("retryApproval")}</button>}
+          {retryable && <button type="button" className="reviewer-button primary" disabled={busy || Boolean(validation)} onClick={() => void submit()}>{errorKey === "networkError" ? rt("retry") : rt("retryApproval")}</button>}
           {(errorKey === "alreadyResolved" || errorKey === "notActionable" || errorKey === "screeningNotClear") && <button type="button" className="reviewer-button" onClick={() => { onRefresh(); onClose(); }}>{rt("refresh")}</button>}
           <div className="reviewer-dialog-actions">
             <button type="button" className="reviewer-button" disabled={busy} onClick={onClose}>{rt("cancel")}</button>
