@@ -20,7 +20,8 @@ async def _backfill() -> int:
             bank_ids = list((await session.scalars(select(Bank.id))).all())
         for bank_id in bank_ids:
             total += await backfill_pending_review_tasks(session, bank_id)
-        await session.commit()
+        with platform_scope():
+            await session.commit()
     await engine.dispose()
     return total
 

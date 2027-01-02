@@ -726,7 +726,8 @@ async def _expire_sessions() -> int:
     """Mark stale sessions expired (platform-wide maintenance, no tenant)."""
     async with SessionFactory() as session:
         expired = await expire_stale_sessions(session)
-        await session.commit()
+        with platform_scope():
+            await session.commit()
         return len(expired)
 
 
@@ -746,7 +747,8 @@ async def _cleanup_orphan_documents() -> int:
             store.backend,
             older_than_seconds=settings.document_orphan_cleanup_seconds,
         )
-        await session.commit()
+        with platform_scope():
+            await session.commit()
         return len(deleted)
 
 
