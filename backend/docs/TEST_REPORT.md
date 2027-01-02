@@ -108,12 +108,12 @@ all current-session reruns.
 
 | Gate | Status | Evidence and source |
 | --- | --- | --- |
-| Host full suite | PASS | This session: 592 passed, 5 skipped; masked runner. |
-| Ruff check | PASS | This session: all checks passed after formatting the runner. |
-| Ruff format check | PASS | This session: 240 files already formatted. |
-| Mypy `app mock_bank` | PASS | This session: no issues in 152 source files. |
-| Alembic head | PASS | This session: `c45a91e8b732 (head)` from `alembic heads`. |
-| Container suite + PostgreSQL integration | PASS | Verified on `a44ab1f` in this session: 604 passed, 1 warning via masked runner in `api`; five integration tests ran. |
+| Host full suite | NOT RUN (host Python lacks pytest) | Step 16 session: host `python -m scripts.run_tests -q` failed with `ModuleNotFoundError: No module named 'pytest'`; container suite used as evidence. |
+| Ruff check | PASS | Step 16 session (`b314ed0`..`77be732`): `ruff check .` all checks passed in `api`. |
+| Ruff format check | PASS | Step 16 session: `ruff format --check .` reported 228 files already formatted in `api`. |
+| Mypy `app mock_bank` | PASS | Step 16 session: no issues in 152 source files in `api`. |
+| Alembic head | PASS | Step 16 session: `alembic current` == `alembic heads` == `c45a91e8b732`. |
+| Container suite + PostgreSQL integration | PASS | Step 16 session (`77be732`): 610 passed, 1 warning via masked runner in `api` with `RUN_POSTGRES_INTEGRATION=1`; includes 5 new Step 16 PostgreSQL regressions. |
 | Fresh database migration cycle | PASS | Verified on `a44ab1f` in this session: temporary database upgraded, checked, downgraded, upgraded, checked through `c45a91e8b732`. |
 | Step 11 smokes | PASS | Verified on `a44ab1f` in this session: happy, blacklist ID match (signed `automated_checks=false`), consent decline and government-not-found all passed. |
 | Review smokes | PASS | Verified on `a44ab1f` in this session: government approve (signed `decision_source=manual`, outcome verified), reject (signed `MANUAL_REJECTION`, outcome rejected), request-resubmission (generic `UPLOAD_NEW_ID_IMAGE` client action), ID-origin forgery approval through biometric to verified (`decision_source=manual`), liveness reject (signed `MANUAL_REJECTION`, outcome rejected), face-ambiguous resubmission (generic `CAPTURE_NEW_SELFIE` client action), and blacklist flip on approve (signed `BLACKLIST_MATCH`, outcome rejected); cross-bank 404 and tipping-off pass in every successful review flow. |

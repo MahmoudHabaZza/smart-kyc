@@ -112,3 +112,27 @@ scope used for it.
   `docs/TEST_REPORT.md`, `docs/LIMITATIONS.md`, and `docs/demo-script.md` are
   the Step 14 architecture, requirement, verification, limitation, and demo
   references. Treat each evidence label in those documents as authoritative.
+
+
+## Step 16 addendum (2026-01-02)
+
+- Mock bank headerless live-demo config is documented and scripted (`scripts/setup_mock_bank_demo.py`); local `.env` was configured and only `mock_bank` recreated.
+- Live proofs passed: headerless application create, one-time launch redeem + replay 409, declined-consent localhost return redirect, signed CANCELLED decision verified by mock bank, and happy mock-bank smoke.
+- Real background-scope bugs fixed with PostgreSQL regressions: signature-retry delivery reuse, session-expiry/orphan-cleanup platform-scope commits, review backfill CLI platform-scope commit.
+- Gates PASS this session: ruff, ruff format, mypy, container suite+Postgres integration (610 passed, 1 warning), alembic head match, DB locks/outbox clean, 7 services healthy.
+- Host pytest suite not runnable on this machine (pytest not installed). `backend-v1.0.1` created for application-code fixes (see tags).
+
+
+## Step 16 status (2026-01-02)
+
+- Mock bank headerless live-demo config is in place (`local-web-demo` bank row,
+  localhost:3000 return allow-list, mock bank callback, idempotent setup script). Live proofs
+  passed: headerless `POST /applications` 201, single-use launch redeem 200 then 409, declined
+  consent redirect to localhost:3000/return with cancelled outcome, signed CANCELLED decision
+  verified by mock bank, and happy mock-bank smoke.
+- Background audit/fixes: signature retry reuses an existing delivery row; expired-session and
+  orphan-cleanup task commits run inside `platform_scope()`; review backfill CLI commit runs
+  inside `platform_scope()`. PostgreSQL regressions added and passed (5 tests).
+- Gates (this session): ruff/mypy/format PASS; container suite with `RUN_POSTGRES_INTEGRATION=1`
+  PASS (`610 passed, 1 warning`); alembic current==heads `c45a91e8b732`; DB checks 0/0/0.
+- Host pytest suite not runnable on this machine (host Python lacks pytest).
