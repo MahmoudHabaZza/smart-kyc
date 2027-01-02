@@ -8,10 +8,23 @@ Each call gets a fresh unique `client_reference`.
 
 Set `MOCK_BANK_CLIENT_WEB_URL` to the client app base URL. It defaults to
 `http://localhost:3000` for development and must be HTTPS outside development.
-Set `MOCK_BANK_PLATFORM_API_KEY` only in the mock bank server environment, with
-a development bank key. The key is not returned or logged. The bank's
-`MOCK_BANK_RETURN_URL` defaults to `https://bank.example.test/return` and must
-be on that bank's registered redirect allow-list.
+Set `MOCK_BANK_PLATFORM_API_KEY` only in the mock bank server environment (in
+the git-ignored `backend/.env`), with a development bank key. The key is not
+returned or logged. The bank's `MOCK_BANK_RETURN_URL` defaults to
+`http://localhost:3000/return` and must be on that bank's registered redirect
+allow-list, with `callback_url=http://mock_bank:9000/webhook`.
+
+For headerless live web demos, provision the bank row and rotate its key
+idempotently from the `api` container, then copy the one-time key straight into
+`backend/.env` and recreate only `mock_bank`:
+
+```powershell
+docker compose exec -T api python -m scripts.setup_mock_bank_demo --key-out /tmp/mock_bank_demo_key
+docker compose cp api:/tmp/mock_bank_demo_key <temp-key-file>
+# Write the file contents to MOCK_BANK_PLATFORM_API_KEY in backend/.env; do not print it.
+docker compose up -d --force-recreate mock_bank
+```
+
 The client URL uses the platform's relative launch path; its token is
 single-use and short-lived, so do not log or store the full link. Real banks
 use their own client web base URL to create an absolute link.

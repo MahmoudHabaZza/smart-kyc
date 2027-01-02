@@ -19,27 +19,36 @@ docker compose up -d
 docker compose exec -T mock_bank python -m scripts.setup_mock_bank
 ```
 
-For the web `/dev/start` link, configure the mock bank's server-only
-`MOCK_BANK_PLATFORM_API_KEY` with a development bank key and set that bank's
-allow-listed redirect to `MOCK_BANK_RETURN_URL`. The mock bank's
-`POST /applications` response includes the current application fields plus
-`session_id`, `expires_at`, and an absolute `verification_url`. Open that URL
-promptly: its token is single-use and short-lived. The key stays in the mock
-bank server and must not be passed to the browser. A real bank constructs the
-absolute link from its own client web base URL and the platform's relative
-launch path.
+For the headerless web demo, configure the mock bank's server-only
+`MOCK_BANK_PLATFORM_API_KEY` with a development bank key, set
+`MOCK_BANK_CLIENT_WEB_URL=http://localhost:3000`, and set
+`MOCK_BANK_RETURN_URL=http://localhost:3000/return`. That return URL must be
+allow-listed on the bank row, whose `callback_url` must be
+`http://mock_bank:9000/webhook`. With those settings, `POST /applications`
+needs no `X-Platform-API-Key` header and no `return_url` body field. Its
+response includes the current application fields plus `session_id`,
+`expires_at`, and an absolute `verification_url` on `http://localhost:3000`.
+Open that URL promptly: its token is single-use and short-lived. The key stays
+in the mock bank server and must not be passed to the browser. A real bank
+constructs the absolute link from its own client web base URL and the
+platform's relative launch path.
 
-Provision a dedicated local demo bank and key (the key is displayed once by
-the CLI; keep it in `backend/.env` and never paste it into the web app):
+Provision or rotate the dedicated local demo bank and key idempotently (the
+script writes the one-time raw key only to `--key-out`; copy it straight into
+git-ignored `backend/.env` and never paste it into the web app or logs):
 
 ```powershell
-docker compose exec -T api python -m app.modules.banks.cli create-bank --name "Local web demo" --code "local-web-demo" --allowed-redirect-url "https://bank.example.test/return"
-docker compose exec -T api python -m app.modules.banks.cli create-api-key --bank-id <bank-id-from-first-command> --label "mock-bank-web-demo"
+docker compose exec -T api python -m scripts.setup_mock_bank_demo --key-out /tmp/mock_bank_demo_key
 ```
 
-Set `MOCK_BANK_PLATFORM_API_KEY` to that one-time CLI output and keep
-`MOCK_BANK_RETURN_URL=https://bank.example.test/return`. Restart the mock bank
-service after changing `.env`.
+Set `MOCK_BANK_PLATFORM_API_KEY` to that one-time key,
+`MOCK_BANK_CLIENT_WEB_URL=http://localhost:3000`, and
+`MOCK_BANK_RETURN_URL=http://localhost:3000/return` in `backend/.env`, then
+recreate only the mock bank service:
+
+```powershell
+docker compose up -d --force-recreate mock_bank
+```
 
 ## Verified application
 

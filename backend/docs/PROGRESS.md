@@ -1931,3 +1931,35 @@ Verified on `main` in the `D:\temp\opencode\smart-kyc-main` worktree:
 - START_BIOMETRIC live print: covered by the web live run, pending.
 - Disk free at start: C: 49,115,353,088 bytes; D: 166,914,670,592 bytes.
   End: C: 49,055,006,720 bytes; D: 166,861,238,272 bytes. Builds used: 1.
+
+## Step 16 - mock bank live demo config and background scope fixes (2026-01-02)
+
+Verified on `main` in `D:\temp\opencode\smart-kyc-main`:
+
+- Configured mock bank for headerless live web demos: `.env.example` documents
+  `MOCK_BANK_PLATFORM_API_KEY` (set locally only), `MOCK_BANK_CLIENT_WEB_URL=http://localhost:3000`,
+  and `MOCK_BANK_RETURN_URL=http://localhost:3000/return`; `mock_bank/README.md` and
+  `docs/demo-script.md` updated. Added idempotent `scripts/setup_mock_bank_demo.py` to
+  provision/rotate the demo bank row and write raw key to a local file (key not printed).
+  Local `.env` updated and only `mock_bank` recreated.
+- Live proofs (this session): headerless `POST /applications` -> 201 with localhost
+  `verification_url`; launch token redeem 200 then replay 409 `SESSION_CONSUMED`; declined
+  consent redirected to `http://localhost:3000/return?session_id=...&outcome=cancelled`; mock
+  bank signed CANCELLED decision `signature_verified: true` (`kid=sk-dev-compose`);
+  `smoke_flow.py happy --via-mock-bank` PASS.
+- Background audit/fixes (real PostgreSQL bugs): `_create_delivery` reuses existing stable
+  delivery row on signature retry (prevents duplicate PK); `_expire_sessions` and orphan-cleanup
+  task commits wrapped in `platform_scope()`; review backfill CLI final commit wrapped in
+  `platform_scope()`. Added `tests/test_step16_postgres_integration.py` (5 tests) covering
+  signature-retry reuse, expire/orphan cleanup scope + outbox drain, backfill CLI scope, real
+  non-dry-run retention, and stuck-case redispatch.
+- Gates (this session): `ruff check .` PASS; `ruff format --check .` PASS (228 files);
+  `mypy app mock_bank` PASS (152 source files); container `scripts.run_tests` with
+  `RUN_POSTGRES_INTEGRATION=1` PASS (`610 passed, 1 warning in 172.80s (0:02:52)`, masked runner).
+  Host suite not runnable on this host (Python lacks pytest). Alembic current == heads
+  (`c45a91e8b732`). DB: idle-in-transaction 0, granted advisory locks 0, audit_outbox pending 0.
+  Docker: 7 services up (api/mock_bank healthy). `docker compose ls` shows one project
+  (`smart-ekyc`) listing two config files (worktree and D:\projects\smart-kyc backend compose).
+- Builds used in Step 16: 1 (image rebuild after proven bug fixes). No `down -v`, no volume
+  prune/rm, no force push, no tags moved before push step.
+

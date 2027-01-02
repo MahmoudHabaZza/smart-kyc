@@ -68,3 +68,10 @@
    behavior under database and worker outages.
 6. Measure SLOs (availability, page/query timing, concurrency and restore
    duration) in a deployment representative of the intended environment.
+
+
+## Step 16 notes
+
+- Host Python on this machine does not have pytest installed; Step 16 relied on the container test suite (including PostgreSQL integration) as executable evidence.
+- `docker compose ls` showed one `smart-ekyc` project but listed two config files (worktree and `D:\projects\smart-kyc\backend\docker-compose.yml`); ports/services were healthy, but compose invocation should stay pinned to the worktree compose file.
+- The web live run remains the owner for the full browser START_BIOMETRIC evidence; backend proofs in this step covered the headerless mock-bank/session/redirect/decision path.

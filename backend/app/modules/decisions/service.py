@@ -169,8 +169,12 @@ async def _create_delivery(session: AsyncSession, decision: Decision) -> Decisio
         except AppError:
             error_code = ErrorCode.CALLBACK_UNSAFE.value
             status = DeliveryStatus.PERMANENT_FAILURE
+    delivery_id = stable_delivery_id(decision.id)
+    existing = await session.get(DecisionDelivery, delivery_id)
+    if existing is not None:
+        return existing
     delivery = DecisionDelivery(
-        id=stable_delivery_id(decision.id),
+        id=delivery_id,
         bank_id=decision.bank_id,
         decision_id=decision.id,
         target_url=callback_url or "",
